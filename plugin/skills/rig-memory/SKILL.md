@@ -43,12 +43,15 @@ keep doing, in one clear sentence with the reason:
 
 | Record | Example | `kind` |
 |---|---|---|
-| An owner decision | "We stay on Honcho; the keyword index waits for v0.6." | `decision` |
+| An owner decision | "We stay on Honcho; the keyword index waits for v0.6." With `by_owner`. | `decision` |
 | A convention the team must follow | "Tests that do time math use fixed timestamps, never local time against UTC now." | `decision` |
 | An approval, on the owner's own word in this seat | "Publish v0.5.12 to GitHub." With the release row as `ends_with`. | `approval` |
 | Release, branch or waiting-for state | "main at 4d65822, gate passed, waiting for review R25." | `status` |
 
 Don't record progress notes, one-off chat, or anything the queue or the files already hold.
+
+- **An answer to a row's question:** `scope` = that qitem id; it ends with the row.
+- **"Use your judgment" is not a rule.**
 
 - **Replacing something:** pass the old entry's id as `supersedes`.
 - **Ending something:** `retire(id, reason)`.

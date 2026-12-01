@@ -18,7 +18,7 @@ import type { Config } from "./env.ts";
 import { type Conclusion, type HonchoClient } from "./honcho.ts";
 import { readSeatState, resolveSession, normalizeMission, readRigMission, seatStatePath, scopeFor } from "./missions.ts";
 import { ensureSession, freeN } from "./writer.ts";
-import { currentLedger, endsToCheck, entryBody, inForceFor, LEDGER_PEER, ownerChecked, toEntries } from "./ledger.ts";
+import { currentLedger, endsToCheck, entryBody, inForceFor, LEDGER_PEER, ownerChecked, ownerUnchecked, toEntries } from "./ledger.ts";
 import { closedRows } from "./closed.ts";
 import { markStaleShown, pickStaleForDigest, readStaleState, staleStateExists, writeStaleState, type StaleProposal, type StaleState } from "./stale.ts";
 import { maybeLessonSuggestion, recordLessonSuggestion } from "./lesson.ts";
@@ -198,7 +198,16 @@ export async function fetchMissionDecisions(
     // T19b: scope lets the digest match approvals to open items; the old
     // renderer and the ask tool ignore it.
     scope: e.scope,
-    ...(e.kind === "approval" ? { ownerChecked: ownerChecked(e) } : {}),
+    // C2 (R28 F-B): decisions carry the stamp flag too, and additionally the
+    // derived ownerUnchecked flag - the ONE rule from ledger.ts (claims
+    // owner authority without the stamp). Labels mark on ownerUnchecked,
+    // never on the bare missing stamp: an unstamped decision that does not
+    // name the owner reads exactly as before.
+    ...(e.kind === "approval"
+      ? { ownerChecked: ownerChecked(e) }
+      : e.kind === "decision"
+        ? { ownerChecked: ownerChecked(e), ownerUnchecked: ownerUnchecked(e) }
+        : {}),
   }));
 }
 

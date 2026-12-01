@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.6.0 (unreleased)
+
+Owner words stay owner words (ADR-0023). In a test-bed run a lead recorded the owner's neutral
+reply ("apply the rule as written, and use your judgment where it is silent") as an "owner
+standing instruction" in its own words, and the entry steered every later task. This release
+closes the three gaps that allowed it.
+
+- **Owner check on decisions.** `remember` takes `by_owner` for a decision that is the owner's
+  own word. On a turn the owner typed in this seat, the decision is stamped like an approval and
+  keeps the owner's own words (redacted, at most 300 characters) as ` (owner said: ...)`. On any
+  other turn it is still written, as the seat's own decision, and the reply says so.
+- **"owner not checked" on decisions too.** A decision that names the owner but has no owner
+  stamp shows `(owner not checked)`. Every decision written before this release is unstamped,
+  so existing ones that mention the owner show it; restate the ones that matter with `by_owner`
+  on an owner turn.
+- **Answers end with their row.** A decision scoped to a queue row ends when that row closes,
+  like a one-time approval; `ends_with` is accepted on decisions. Entries already written keep
+  their meaning.
+- **A non-answer is not a rule.** The `remember` description and the skill say to record what
+  the owner actually decided, to scope an answer to its row, and not to record a reply that
+  hands judgment back as a new rule.
+- The turn record keeps the prompt that started the turn (redacted, at most 300 characters) so
+  the owner's words can be stored.
+
 ## v0.5.13 (2026-11-26)
 
 Measurement only. Nothing a seat sees changes. The release records which model consumed

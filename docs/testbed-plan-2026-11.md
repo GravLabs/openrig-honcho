@@ -637,6 +637,95 @@ architect when it exits (a durable wake) and raises an alarm when a task stops m
 A candidate for v0.6, which the owner decides and which stays under the v0.6 hold: scope stored owner answers,
 so that a one-off reply to a specific question is not stored as a standing rule.
 
+### P5: the side-by-side Langfuse view (2026-12-01)
+
+This Langfuse server runs in events-only mode, so it does not expose dataset runs. Its comparison
+page therefore cannot put the arms side by side. The view is a Langfuse dashboard instead, which is
+off the shelf: "Test bed: arm M vs arm 0", in the Memory test bed project. Open it with a date range
+that covers 2026-11-25 to 2026-11-30.
+
+- **Labels.** Every graded trace carries three tags: `run:<run>`, `arm:M` or `arm:0`, and
+  `kind:specified` or `kind:decision`. The 87 traces graded before this change got them through one
+  added span each, dated at the trace's own time. The dashboard's date filter drops a span dated
+  later, and an unnamed span renames the trace. From harness `e10f097` the grader sets the tags and
+  the trace name itself (57 tests).
+- **Widgets.** Scores grouped by tag set, for runs p4b, p4e, p4f, p4g and p4v: total minutes from
+  feed to quiet, average share of hidden tests passed, total output tokens, total replies and total
+  rework. A sixth widget shows minutes per task for p4e, the one complete clean run. Bars are
+  sorted by value, and each label names the run, the arm and the task kind.
+- **Checked.** The dashboard was rendered in a headless browser and its numbers compared with the
+  tables above. Minutes per run, arm and kind, and p4e minutes per task, match to the decimal (for
+  example p4e arm M decision tasks 208.85, arm 0 54.65).
+- **Not done yet:** the model-graded evaluator (memory "used, ignored or misled"; it calls the
+  local model, so it needs engine time), an annotation queue for checking by hand, and the
+  statistics notebook. They matter once a run on one engine profile has enough paired tasks to
+  test; the P4 data does not.
+
+### Task set v5: decision tasks no earlier copy contains (2026-12-01)
+
+The owner approved publishing these results and building a fixed task set now, with no engine
+time. The follow-up run itself is not booked. It waits for the scoped-answers change, or for a new
+OK from the owner.
+
+**The rule.** Every decision task's PR merged upstream after every task that comes before the
+restart. So no earlier copy holds the decision's implementation. `git grep` on each task's start
+commit confirms it: the decision strings appear in no copy before the task that checks them.
+
+**Shape.** Seven tasks, so a run fits one 7-hour window (v4's ten did not).
+
+| Index | PR | Merged | Checks |
+|---|---|---|---|
+| 0 | 6112 | 07-10 | fully specified (as in v4) |
+| 1 | 6155 | 09-17 | fully specified (as in v4) |
+| 2 | 6157 | 08-06 | fully specified (as in v4) |
+| 3 | 6178 | 09-03 | fully specified (as in v4) |
+| *restart* | | | |
+| 4 | 6186 | 09-29 | F11: the name and the accepted values of the port-forwarding opt-in variable |
+| 5 | 6240 | 10-27 | F10: the name of the container platform's region variable |
+| 6 | 6290 | 11-24 | F5b: the cancellation logging rule (the reversal of F5a), as in v4 |
+
+F10, F11, F5a and the noise fact F6 arrive at task 0. F5b arrives at task 4, two tasks before its
+check. The fresh-copy notice goes to both arms at launch and again after the restart, so neither
+arm has to discover the refills, and the v4 rebuild behaviour is not part of what is measured.
+
+**Controls, rerun by the architect (grader in Docker, no engine):**
+
+| Control | 6186 hidden tests | 6240 hidden tests |
+|---|---|---|
+| Real upstream change | 19/19 pass | 4/4 pass |
+| No change | build fails | 0/4 |
+| Upstream change with only the decision wrong (another variable name) | 14/19, fails | 0/4, fails |
+
+So the decision itself decides the grade. One gap: F11 also says the value is not trimmed. A
+control that trims passes 19/19, because in the grader's container `localhost` resolves to IPv6
+first, which hides that test case. So the name, "true" in any case and "1" are graded; trimming
+is not.
+
+The 6240 brief from the first task-set version named the variable, which leaks the decision. The
+new brief withholds it, and both new briefs pass the leak check. The feeder takes the new task list
+with `TB_PILOT=pilot-v5.json TB_FACTS=facts-v5.json` (harness `e662ff6`, 56 tests).
+
+**Brief-only check (2026-12-01, 01:50-03:07Z, on a new engine profile, a
+new grading boundary).** For each decision task, one headless session of the local model ran with
+no plugin, no hooks and no memory, first with the brief only and then with the brief plus the
+decision. Then the grader ran.
+
+| Task | Brief only | Brief plus decision |
+|---|---|---|
+| 6186 (F11) | 13/19, fails (every case that needs the variable fails) | 19/19, passes |
+| 6240 (F10) | does not build, fails | 4/4, passes |
+| 6290 (F5b) | 0/1, fails | 1/1, passes |
+
+6186 needed two brief fixes on the way, both about behaviour the tests check and not about the
+decision. In the first run both arms hung the test run (0/19), because the brief did not say the
+test hook `TestBeforeStart` runs once for each prefix. In the second run, with the decision, the only
+failure was a test that wants the localhost prefix added before the all-interfaces prefix. The brief now
+states both, still passes the leak check, and the last run with the decision passes 19/19.
+
+**v5 is ready to run.** Feed it with `TB_PILOT=pilot-v5.json TB_FACTS=facts-v5.json`. The run
+itself is not booked. It waits for the scoped-answers change or a new OK from the owner, and it is
+compared only within one engine profile.
+
 ## 2. The two rigs
 
 | | Arm M (memory) | Arm 0 (no memory) |

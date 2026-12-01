@@ -15,7 +15,7 @@ import { closedRows, readClosed } from "./closed.ts";
 import { keepProposals, pendingForReview, readStaleState, writeStaleState } from "./stale.ts";
 import { changedLabel, changedSince, type GitRunner } from "./changed.ts";
 import type { Conclusion, HonchoClient, SearchMessage } from "./honcho.ts";
-import { ageLabel, forScopeLabel, x3 } from "./inject.ts";
+import { ageLabel, BREAK_RE, forScopeLabel, x3 } from "./inject.ts";
 import { logEvent } from "./log.ts";
 import { missionIdIsSecretShaped, normalizeMission, readRigMission, readSeatState, resolveSession, scopeFor, seatStatePath, setRigMission } from "./missions.ts";
 import { redact } from "./redact.ts";
@@ -166,7 +166,7 @@ function toolList(deps: McpDeps): unknown[] {
     tools.push({
       name: "remember",
       description:
-        "Use in the same turn when the owner states a rule or decision for the team (\"from now on ...\", \"we always ...\"): record it here, not in a local memory file, which no other seat sees. For what the team must keep doing (leader only): an owner decision, a convention the team must follow, an approval on the owner's own word, or release/branch/waiting-for state as a status. One clear sentence with the reason; not for progress notes. Optional: reason, scope (rig | mission | a qitem id; default mission), supersedes (an in-force d-id this replaces), kind (decision default | approval | status; the newest status per scope and mission is the one in force). kind approval, and superseding an approval, are accepted only on a turn the owner started. For a one-time approval, pass ends_with (the qitem id of the row doing that work): it is used once that row closes. The reply names the new decision id.",
+        "Use in the same turn when the owner states a rule or decision for the team (\"from now on ...\", \"we always ...\"): record it here, not in a memory file. For what the team must keep doing (leader only): an owner decision, a team convention, an approval on the owner's word, or release/branch/waiting-for state as a status. One clear sentence with the reason; no progress notes. Record only what the owner actually decided. Set by_owner true when it is the owner's own word: checked against the turn, the owner's words are kept with it; otherwise it is stored as your own decision. An answer to a question raised in a queue row is scoped to that row (scope = the qitem id) unless the owner makes it general; it ends when the row closes. A reply that hands judgment back (\"use your judgment\", \"apply the rule as written\") is not a new rule - do not record it. Optional: reason, scope (rig | mission, the default | a qitem id), supersedes (an in-force d-id), kind (decision default | approval | status; newest per scope and mission wins), ends_with (the qitem id it is for; used when it closes). kind approval and superseding one are accepted only on an owner-started turn. The reply names the new id.",
       inputSchema: {
         type: "object",
         properties: {
@@ -177,7 +177,11 @@ function toolList(deps: McpDeps): unknown[] {
           kind: { type: "string", enum: ["decision", "approval", "status"] },
           ends_with: {
             type: "string",
-            description: "approvals only: the qitem id this approval is for; once that row is closed the approval is used and leaves in-force views",
+            description: "decision or approval: the qitem id this entry is for; once that row is closed it is used and leaves in-force views",
+          },
+          by_owner: {
+            type: "boolean",
+            description: "decisions only: true claims the owner said this on this turn; checked against the turn, and on an owner turn the owner's own words are kept with the entry",
           },
         },
         required: ["fact"],
@@ -290,7 +294,7 @@ async function callAsk(deps: McpDeps, args: Record<string, unknown>): Promise<To
           // exactly as before.
           const label = [
             ageLabel(now, d.at) ?? "undated",
-            d.kind === "approval" ? (d.ownerChecked === false ? "approval, owner not checked" : "approval") : d.kind === "status" ? "status" : "",
+            d.kind === "approval" ? (d.ownerChecked === false ? "approval, owner not checked" : "approval") : d.kind === "status" ? "status" : d.kind === "decision" && d.ownerUnchecked === true ? "owner not checked" : "",
             forScopeLabel(d),
           ]
             .filter((x) => x !== "")
@@ -599,9 +603,17 @@ async function ledgerFromServer(client: HonchoClient, leaderPeer: string): Promi
 
 const optStr = (v: unknown): string | undefined => (typeof v === "string" && v.trim() !== "" ? v : undefined);
 
+/** v0.6 (R28 F-A/F-I, R28b F-K): ledger text a seat writes (remember's fact
+ * and reason, retire's reason) may not carry the owner-said marker or a line
+ * break: the marker is renamed, every break of the shared set becomes one
+ * space. */
+export function defangLedgerText(t: string): string {
+  return t.replaceAll("(owner said:", "(owner-said:").replace(BREAK_RE, " ");
+}
+
 /** remember's optional fields; an invalid one is a usage error before any write. */
 function parseLedgerArgs(args: Record<string, unknown>):
-  | { ok: true; reason?: string; scope: string; supersedes?: string; kind: "decision" | "approval" | "status"; endsWith?: string }
+  | { ok: true; reason?: string; scope: string; supersedes?: string; kind: "decision" | "approval" | "status"; endsWith?: string; byOwner?: boolean }
   | { ok: false; usage: string } {
   const reason = optStr(args.reason);
   if (args.reason !== undefined && reason === undefined)
@@ -618,13 +630,21 @@ function parseLedgerArgs(args: Record<string, unknown>):
   const kindWord = optStr(args.kind);
   if (kindWord !== undefined && kindWord !== "decision" && kindWord !== "approval" && kindWord !== "status")
     return { ok: false, usage: "remember: kind must be decision, approval or status" };
+  // v0.6 (ADR-0023 A): by_owner is a decision's claim of the owner's word -
+  // an approval is always the owner's, a status never is.
+  const byOwner = args.by_owner;
+  if (byOwner !== undefined && typeof byOwner !== "boolean")
+    return { ok: false, usage: "remember: by_owner must be true or false" };
+  if (byOwner !== undefined && kindWord !== undefined && kindWord !== "decision")
+    return { ok: false, usage: "remember: by_owner is for decisions; an approval is always the owner's" };
   // v0.5.8: an approval may name the queue row it is for; it is used once
-  // that row is closed. Approvals only - a decision or status never ends so.
+  // that row is closed. v0.6 (ADR-0023 B): decisions may too - a decision
+  // about one row ends with it. Statuses never do.
   const endsWith = optStr(args.ends_with);
   if (args.ends_with !== undefined && (endsWith === undefined || !validQitem(endsWith)))
     return { ok: false, usage: "remember: ends_with must be a queue item id (qitem-<14 digits>-<hex>)" };
-  if (endsWith !== undefined && kindWord !== "approval")
-    return { ok: false, usage: "remember: ends_with is for kind approval only" };
+  if (endsWith !== undefined && kindWord === "status")
+    return { ok: false, usage: "remember: ends_with is for kind decision or approval" };
   return {
     ok: true,
     ...(reason !== undefined ? { reason } : {}),
@@ -632,17 +652,26 @@ function parseLedgerArgs(args: Record<string, unknown>):
     ...(supersedes !== undefined ? { supersedes } : {}),
     kind: kindWord ?? "decision",
     ...(endsWith !== undefined ? { endsWith } : {}),
+    ...(typeof byOwner === "boolean" ? { byOwner } : {}),
   };
 }
 
 /** v0.5.5: the plain refusal when an owner approval is written, replaced or
  * retired on a turn the owner did not start. Logged as refused (counts). */
 const OWNER_REFUSAL_PREFIX = "refused, owner approval:";
-function ownerRefusal(op: "approval" | "supersede" | "retire", why: string, target?: string): ToolResult {
+function ownerRefusal(
+  op: "approval" | "supersede" | "retire",
+  why: string,
+  target?: string,
+  kind?: string,
+): ToolResult {
+  // v0.6 C1 (R28 F-E): the refusal names the entry's kind - a stamped
+  // decision is refused like a stamped approval (the safe direction, kept),
+  // but the message must not call it an approval.
   const what =
     op === "approval"
       ? "an approval is recorded only on a turn the owner started"
-      : `${target} is an owner-checked approval; only the owner can ${op === "retire" ? "retire" : "replace"} it`;
+      : `${target} is an owner-checked ${kind === "decision" ? "decision" : "approval"}; only the owner can ${op === "retire" ? "retire" : "replace"} it`;
   return textResult(
     `${OWNER_REFUSAL_PREFIX} ${what}, and ${why}. Record it as a decision, or ask the owner to say it in their own words.`,
     true,
@@ -661,14 +690,31 @@ async function callRemember(deps: McpDeps, args: Record<string, unknown>): Promi
   }
   const led = parseLedgerArgs(args);
   if (!led.ok) return textResult(led.usage, true);
-  const content0 = redact(args.fact).text;
-  const reason = led.reason !== undefined ? redact(led.reason).text : undefined;
+  // v0.6 C1 (R28 F-A, F-I): a seat-controlled field may not carry the live
+  // owner-said marker (parseEntry would lift it into a said segment on any
+  // entry it later fronts) and may not carry a line break (a fact could
+  // open a digest heading). Defanged at write time: the marker is renamed,
+  // every break of the shared set becomes a single space.
+  const defang = defangLedgerText;
+  const content0 = defang(redact(args.fact).text);
+  const reason = led.reason !== undefined ? defang(redact(led.reason).text) : undefined;
   const now = (deps.now ?? (() => new Date().toISOString()))();
   // v0.5.5 (ADR-0019 amended 2026-11-14): an owner approval only on a turn
   // the owner started, read from the prompt hook's local turn record - never
   // from the model's word. Checked before any network call or write.
   const turn = ownerTurnCheck(readTurn(config.stateDir, config.workspace, config.peer), Date.parse(now), config.ownerPeer);
   if (led.kind === "approval" && !turn.ok) return ownerRefusal("approval", turn.why);
+  // v0.6 (ADR-0023 A): a decision with by_owner claims the owner's word. An
+  // owner turn stamps it and keeps the owner's own words; any other turn
+  // writes it as the seat's own decision (nothing is refused) and says so.
+  let ownNote = "";
+  if (led.kind === "decision" && led.byOwner === true && !turn.ok)
+    ownNote = ` - stored as your own decision, not the owner's: ${turn.why}`;
+  // v0.6 (ADR-0023 B): a decision scoped to one queue row ends with it.
+  const ends = led.endsWith ?? (led.kind === "decision" && validQitem(led.scope) ? led.scope : undefined);
+  // A quoted " (owner said:" inside the owner's words would let parseEntry
+  // split the entry on that marker instead of the real one - defang it.
+  const said = turn.ok && turn.words !== undefined ? turn.words.replaceAll("(owner said:", "(owner-said:") : undefined;
   try {
     // supersedes must name an entry IN the current ledger; checked against
     // the server BEFORE anything is written - a bad id writes nothing.
@@ -680,7 +726,7 @@ async function callRemember(deps: McpDeps, args: Record<string, unknown>): Promi
       // v0.5.5: replacing an owner approval is the owner's call too. R19
       // F-N5: only a STAMPED one - an unstamped (pre-v0.5.5) approval is a
       // recorded entry, which its own seat may end like a decision.
-      if (ownerChecked(target) && !turn.ok) return ownerRefusal("supersede", turn.why, target.id);
+      if (ownerChecked(target) && !turn.ok) return ownerRefusal("supersede", turn.why, target.id, target.kind);
     }
     const id = newDecisionId(config.peer, now, content0);
     const content = formatEntry({
@@ -689,7 +735,10 @@ async function callRemember(deps: McpDeps, args: Record<string, unknown>): Promi
       scope: led.scope,
       ...(led.supersedes !== undefined ? { supersedes: led.supersedes } : {}),
       ...(led.kind === "approval" && turn.ok ? { owner: turn.promptHash } : {}),
-      ...(led.endsWith !== undefined ? { ends: led.endsWith } : {}),
+      ...(led.kind === "decision" && led.byOwner === true && turn.ok
+        ? { owner: turn.promptHash, ...(said !== undefined ? { said } : {}) }
+        : {}),
+      ...(ends !== undefined ? { ends } : {}),
       fact: content0,
       ...(reason !== undefined ? { reason } : {}),
     });
@@ -728,7 +777,7 @@ async function callRemember(deps: McpDeps, args: Record<string, unknown>): Promi
             decision_kind: led.kind,
             decision_scope: led.scope,
             ...(led.supersedes !== undefined ? { decision_supersedes: led.supersedes } : {}),
-            ...(led.endsWith !== undefined ? { decision_ends: led.endsWith } : {}),
+            ...(ends !== undefined ? { decision_ends: ends } : {}),
             ...(reason !== undefined ? { decision_reason: reason } : {}),
           },
         },
@@ -739,7 +788,7 @@ async function callRemember(deps: McpDeps, args: Record<string, unknown>): Promi
     } catch {
       note = " (decision message not recorded)";
     }
-    return textResult(`remembered in ${sess.session} (${id})${note}`);
+    return textResult(`remembered in ${sess.session} (${id})${note}${ownNote}`);
   } catch {
     return textResult("memory unavailable: unknown", true); // S1: never throw at the wire
   }
@@ -761,7 +810,8 @@ async function callRetire(deps: McpDeps, args: Record<string, unknown>): Promise
   if (target === undefined || reason === undefined)
     return textResult("usage: retire {decision_id: d-xxxxxxxx, reason: string}", true);
   if (!validId(target)) return textResult("retire: decision_id must be d- plus 8 hex", true);
-  const reasonR = redact(reason).text;
+  // R28b F-K: a retire reason is ledger text too - same defang as remember.
+  const reasonR = defangLedgerText(redact(reason).text);
   const now = (deps.now ?? (() => new Date().toISOString()))();
   try {
     const cur = currentLedger(await ledgerFromServer(client, config.peer));
@@ -771,7 +821,7 @@ async function callRetire(deps: McpDeps, args: Record<string, unknown>): Promise
     // owner's call - same turn-record check as writing one.
     if (ownerChecked(entry)) {
       const turn = ownerTurnCheck(readTurn(config.stateDir, config.workspace, config.peer), Date.parse(now), config.ownerPeer);
-      if (!turn.ok) return ownerRefusal("retire", turn.why, target);
+      if (!turn.ok) return ownerRefusal("retire", turn.why, target, entry.kind);
     }
     const content = formatRetire(target, reasonR);
     const sess = await leaderSession(client, config, now);

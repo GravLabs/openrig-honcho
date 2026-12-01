@@ -369,8 +369,10 @@ describe("bin/mcp.ts rig_memory (T8)", () => {
       expect(ok.result.isError).toBeUndefined();
       const id = /\((d-[0-9a-f]{8})\)$/.exec(textOf(ok))![1];
       const concl = fake.state.conclusions.get(WS) ?? [];
+      // v0.6 (ADR-0023 B): a qitem-scoped decision ends with that row, so the
+      // header carries · ends <scope> - a deliberate pin flip.
       expect(String((concl[0] as Record<string, unknown>).content)).toContain(
-        `[decision ${id} · scope qitem-20261103024649-e25e8b91965dce3a] go`,
+        `[decision ${id} · scope qitem-20261103024649-e25e8b91965dce3a · ends qitem-20261103024649-e25e8b91965dce3a] go`,
       );
     } finally {
       const c = await h.close();

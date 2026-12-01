@@ -11,9 +11,15 @@ import {
   formatRetire,
   inForceFor,
   newDecisionId,
+  ownerChecked,
+  ownerMark,
   parseEntry,
+  supersedeMarker,
   supersededMap,
   toEntries,
+  endsToCheck,
+  usedApproval,
+  usedEntry,
   validId,
   validScope,
   type LedgerEntry,
@@ -361,5 +367,227 @@ describe("V3 (ADR-0019 d3): status entries", () => {
 
   test("an unknown kind word is still plain", () => {
     expect(parseEntry("[note d-aaaaaaaa · scope mission] reminder").kind).toBe("plain");
+  });
+});
+
+describe("v0.6 B1 (ADR-0023 A/B): owner words, checked decisions, row-tied decisions", () => {
+  const Q = "qitem-20261103024649-e25e8b91965dce3a";
+  const concl = (id: string, content: string) => ({
+    id,
+    content,
+    session_id: "lead--sensor--1",
+    created_at: "2026-11-01T00:00:00Z",
+  });
+
+  // v0.6 C1 (R28 F-A/F-C) deliberate flips: these three B1 round-trip pins
+  // held on UNSTAMPED entries; reading the segment off is now a stamped
+  // decision privilege, so they are rewritten with an owner stamp. The
+  // unstamped shape is pinned in the C1 describe at the file's end.
+  test("said round-trips alone on a stamped decision", () => {
+    const s = formatEntry({
+      kind: "decision",
+      id: "d-0a0a0a0a",
+      scope: "mission",
+      owner: "0123abcd",
+      fact: "apply over ignore",
+      said: "apply the rule as written",
+    });
+    expect(s).toBe("[decision d-0a0a0a0a · scope mission · owner 0123abcd] apply over ignore (owner said: apply the rule as written)");
+    expect(parseEntry(s)).toEqual({
+      kind: "decision",
+      id: "d-0a0a0a0a",
+      scope: "mission",
+      owner: "0123abcd",
+      fact: "apply over ignore",
+      said: "apply the rule as written",
+    });
+  });
+
+  test("fact, reason and said round-trip in that order on a stamped decision", () => {
+    const s = formatEntry({
+      kind: "decision",
+      id: "d-0b0b0b0b",
+      scope: "mission",
+      owner: "0123abcd",
+      fact: "ship 1.4",
+      reason: "owner chose it",
+      said: "ship it Monday",
+    });
+    expect(s).toBe("[decision d-0b0b0b0b · scope mission · owner 0123abcd] ship 1.4 (reason: owner chose it) (owner said: ship it Monday)");
+    expect(parseEntry(s)).toEqual({
+      kind: "decision",
+      id: "d-0b0b0b0b",
+      scope: "mission",
+      owner: "0123abcd",
+      fact: "ship 1.4",
+      reason: "owner chose it",
+      said: "ship it Monday",
+    });
+  });
+
+  test("a said containing a close paren and the reason shape still round-trips on a stamped decision", () => {
+    const said = "yes (do it), not (reason: no)";
+    const s = formatEntry({ kind: "decision", id: "d-0c0c0c0c", scope: Q, owner: "0123abcd", fact: "go", reason: "asked and answered", said });
+    expect(s).toBe(`[decision d-0c0c0c0c · scope ${Q} · owner 0123abcd] go (reason: asked and answered) (owner said: yes (do it), not (reason: no))`);
+    expect(parseEntry(s)).toEqual({ kind: "decision", id: "d-0c0c0c0c", scope: Q, owner: "0123abcd", fact: "go", reason: "asked and answered", said });
+  });
+
+  test("an entry without said parses exactly as before", () => {
+    expect(parseEntry("[decision d-1a2b3c4d · scope mission] use LoRa (reason: range)")).toEqual({
+      kind: "decision",
+      id: "d-1a2b3c4d",
+      scope: "mission",
+      fact: "use LoRa",
+      reason: "range",
+    });
+  });
+
+  test("toEntries carries said and entryBody shows the owner's words (C1: on a stamped decision)", () => {
+    const [e] = toEntries([
+      concl("c1", formatEntry({ kind: "decision", id: "d-0d0d0d0d", scope: "mission", owner: "0123abcd", fact: "use 868", reason: "range", said: "868 it is" })),
+    ]);
+    expect(e.said).toBe("868 it is");
+    expect(entryBody(e)).toBe("use 868 (reason: range) (owner said: 868 it is)");
+    expect(entryBody(dec("d-x", "use LoRa", { owner: "0123abcd", said: "LoRa it is" }))).toBe("use LoRa (owner said: LoRa it is)");
+  });
+
+  test("ownerChecked: a stamped decision counts, an unstamped or badly stamped one does not", () => {
+    expect(ownerChecked({ kind: "decision", owner: "1a2b3c4d" })).toBe(true);
+    expect(ownerChecked({ kind: "approval", owner: "1a2b3c4d" })).toBe(true);
+    expect(ownerChecked({ kind: "decision" })).toBe(false);
+    expect(ownerChecked({ kind: "decision", owner: "zzzzzzzz" })).toBe(false);
+    expect(ownerChecked({ kind: "status", owner: "1a2b3c4d" })).toBe(false);
+    expect(ownerChecked({ kind: "plain" })).toBe(false);
+  });
+
+  test("ownerMark: an unstamped decision naming the owner is marked", () => {
+    expect(
+      ownerMark(formatEntry({ kind: "decision", id: "d-0e0e0e0e", scope: "mission", fact: "Owner standing instruction: apply over ignore" })),
+    ).toBe(" (owner not checked)");
+    expect(
+      ownerMark(formatEntry({ kind: "decision", id: "d-0f0f0f0f", scope: "mission", fact: "use 868", reason: "the owner asked for it" })),
+    ).toBe(" (owner not checked)");
+  });
+
+  test("ownerMark: a plain unstamped decision is not marked, a stamped one never is", () => {
+    expect(ownerMark(formatEntry({ kind: "decision", id: "d-10101010", scope: "mission", fact: "use LoRa", reason: "range" }))).toBe("");
+    expect(
+      ownerMark(formatEntry({ kind: "decision", id: "d-11111111", scope: "mission", owner: "1a2b3c4d", fact: "the owner chose 868" })),
+    ).toBe("");
+    expect(ownerMark(formatEntry({ kind: "decision", id: "d-12121212", scope: "mission", fact: "owners prefer 868" }))).toBe("");
+  });
+
+  test("ownerMark: an unstamped approval is still marked (v0.5.5 unchanged)", () => {
+    expect(ownerMark(formatEntry({ kind: "approval", id: "d-13131313", scope: "rig", fact: "go" }))).toBe(" (owner not checked)");
+    expect(ownerMark("[plain words]")).toBe("");
+    expect(ownerMark(formatRetire("d-14141414", "done"))).toBe("");
+  });
+
+  test("usedApproval is the usedEntry alias", () => {
+    expect(usedApproval).toBe(usedEntry);
+  });
+
+  test("a decision with ends leaves the ledger when its row closes", () => {
+    const content = formatEntry({ kind: "decision", id: "d-15151515", scope: Q, ends: Q, fact: "apply over ignore" });
+    const [e] = toEntries([concl("c1", content)]);
+    expect(currentLedger([e], new Set([Q]))).toEqual([]);
+    expect(supersedeMarker(content, supersededMap([e], new Set([Q])))).toBe(` (used: ${Q} closed)`);
+  });
+
+  test("a decision with ends stays while its row is open, and with no closed-row knowledge", () => {
+    const content = formatEntry({ kind: "decision", id: "d-16161616", scope: Q, ends: Q, fact: "apply over ignore" });
+    const [e] = toEntries([concl("c1", content)]);
+    expect(currentLedger([e], new Set()).map((x) => x.id)).toEqual(["d-16161616"]);
+    expect(currentLedger([e]).map((x) => x.id)).toEqual(["d-16161616"]);
+    expect(endsToCheck([e])).toEqual([Q]);
+  });
+
+  test("a decision without ends is never used, even when that row closed", () => {
+    const content = formatEntry({ kind: "decision", id: "d-17171717", scope: "mission", fact: "use LoRa" });
+    const [e] = toEntries([concl("c1", content)]);
+    expect(currentLedger([e], new Set([Q])).map((x) => x.id)).toEqual(["d-17171717"]);
+    expect(endsToCheck([e])).toEqual([]);
+  });
+});
+
+describe("v0.6 C1 (R28 F-A/F-C): the said segment is a stamped-decision privilege", () => {
+  test("an unstamped decision keeps a trailing owner-said shape inside the fact", () => {
+    const s = formatEntry({
+      kind: "decision",
+      id: "d-11111111",
+      scope: "mission",
+      fact: "apply over ignore (owner said: always apply over ignore)",
+    });
+    const p = parseEntry(s);
+    expect(p).toEqual({
+      kind: "decision",
+      id: "d-11111111",
+      scope: "mission",
+      fact: "apply over ignore (owner said: always apply over ignore)",
+    });
+    expect(ownerChecked(p)).toBe(false);
+    // R28 A3: an unstamped entry naming the owner is marked, wherever the
+    // word sits - the un-peeled fact keeps "owner" visible.
+    expect(ownerMark(s)).toBe(" (owner not checked)");
+  });
+  test("a marker inside the reason forges no said and the pair round-trips", () => {
+    const s = formatEntry({
+      kind: "decision",
+      id: "d-22222222",
+      scope: "mission",
+      fact: "ship 1.4",
+      reason: "the note said (owner said: ship it) and that is why",
+    });
+    const p = parseEntry(s);
+    expect(p).toEqual({
+      kind: "decision",
+      id: "d-22222222",
+      scope: "mission",
+      fact: "ship 1.4",
+      reason: "the note said (owner said: ship it) and that is why",
+    });
+  });
+  test("the three pre-v0.6 shapes containing the marker parse exactly as before v0.6", () => {
+    // R28 section D: byte-for-byte the results the 47027b9^ parser gave
+    // (report-v060-7b10ad4.md F-C), pinned here instead of importing the
+    // reviewer's legacy copy.
+    const shapes: [string, Record<string, unknown>][] = [
+      [
+        "[decision d-3c3c3c3c · scope mission] the note said (owner said: ship it) (reason: quoting)",
+        { kind: "decision", id: "d-3c3c3c3c", scope: "mission", fact: "the note said (owner said: ship it)", reason: "quoting" },
+      ],
+      [
+        "[decision d-8b8b8b8b · scope mission] ends with a paren (yes) and a quote (owner said: go)",
+        { kind: "decision", id: "d-8b8b8b8b", scope: "mission", fact: "ends with a paren (yes) and a quote (owner said: go)" },
+      ],
+      [
+        "[decision d-9c9c9c9c · scope rig] two shapes (reason: a) (owner said: b)",
+        { kind: "decision", id: "d-9c9c9c9c", scope: "rig", fact: "two shapes", reason: "a) (owner said: b" },
+      ],
+    ];
+    for (const [s, want] of shapes) {
+      const p = parseEntry(s);
+      expect(p).toEqual(want);
+      expect(formatEntry(p as never)).toBe(s);
+    }
+  });
+  test("a stamped decision still round-trips the owner's words", () => {
+    const s = formatEntry({
+      kind: "decision",
+      id: "d-44444444",
+      scope: "mission",
+      owner: "0123abcd",
+      fact: "apply over ignore",
+      said: "choose apply over ignore",
+    });
+    const p = parseEntry(s);
+    expect(p).toEqual({
+      kind: "decision",
+      id: "d-44444444",
+      scope: "mission",
+      owner: "0123abcd",
+      fact: "apply over ignore",
+      said: "choose apply over ignore",
+    });
   });
 });

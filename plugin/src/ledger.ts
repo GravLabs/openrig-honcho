@@ -38,7 +38,7 @@ export type LedgerKind = "decision" | "approval" | "status";
 /** An entry as parsed/stored; retire entries carry their target, nothing else. */
 export type ParsedEntry =
   | { kind: "plain"; fact: string }
-  | { kind: LedgerKind; id: string; scope: string; supersedes?: string; owner?: string; ends?: string; fact: string; reason?: string }
+  | { kind: LedgerKind; id: string; scope: string; supersedes?: string; owner?: string; ends?: string; fact: string; reason?: string; said?: string }
   | { kind: "retire"; target: string };
 
 /** A ledger entry with its derived storage context (mission, time). */
@@ -53,6 +53,9 @@ export type LedgerEntry = {
   /** v0.5.8: an approval that ends when this queue row closes (a qitem id),
    * written on the owner's turn like the approval itself. */
   ends?: string;
+  /** v0.6 (ADR-0023 A): the owner's own words kept beside a stamped entry,
+   * stored as the trailing " (owner said: <words>)" body segment. */
+  said?: string;
   /** the mission parsed from the session the conclusion lives in ("unknown" if untagged) */
   mission: string;
   fact: string;
@@ -95,12 +98,17 @@ export const derivedId = (conclusionId: string): string => `d-${sha8(conclusionI
 // owner turn (ADR-0019 amended 2026-11-14); older headers parse unchanged.
 // v0.5.8: " · ends qitem-…" (last) names the queue row an approval is for;
 // once that row is closed the approval is used and leaves in-force views.
+// v0.6 (ADR-0023): the owner stamp also marks decisions; " · ends …" also
+// ties decisions to their row; the body may end with a trailing
+// " (owner said: <words>)" segment after the fact and reason.
 const HEADER_RE =
   /^\[(decision|approval|status|retire) (d-[0-9a-f]{8})(?: · scope ([^\s·\]]+))?(?: · supersedes (d-[0-9a-f]{8}))?(?: · owner ([0-9a-f]{8}))?(?: · ends (qitem-\d{14}-[0-9a-f]+))?\][ \t]*([\s\S]*)$/;
 
-/** " <fact>" plus " (reason: <r>)" - the body that follows the header. */
-function formatBody(fact: string, reason?: string): string {
-  return reason !== undefined && reason !== "" ? `${fact} (reason: ${reason})` : fact;
+/** " <fact>" plus " (reason: <r>)" and " (owner said: <s>)" - the body after
+ * the header. v0.6 (ADR-0023 A): the owner's words are the LAST segment. */
+function formatBody(fact: string, reason?: string, said?: string): string {
+  const body = reason !== undefined && reason !== "" ? `${fact} (reason: ${reason})` : fact;
+  return said !== undefined && said !== "" ? `${body} (owner said: ${said})` : body;
 }
 
 /** "[decision d-… · scope mission[ · supersedes d-…]] <fact>[ (reason: …)]" */
@@ -113,13 +121,14 @@ export function formatEntry(e: {
   ends?: string;
   fact: string;
   reason?: string;
+  said?: string;
 }): string {
   return (
     `[${e.kind} ${e.id} · scope ${e.scope}` +
     (e.supersedes !== undefined ? ` · supersedes ${e.supersedes}` : "") +
     (e.owner !== undefined ? ` · owner ${e.owner}` : "") +
     (e.ends !== undefined ? ` · ends ${e.ends}` : "") +
-    `] ${formatBody(e.fact, e.reason)}`
+    `] ${formatBody(e.fact, e.reason, e.said)}`
   );
 }
 
@@ -142,11 +151,29 @@ export function parseEntry(content: string): ParsedEntry {
   if (kindWord === "retire") return { kind: "retire", target: id as string };
   let fact = body;
   let reason: string | undefined;
-  const ri = body.lastIndexOf(" (reason: ");
-  if (ri >= 0 && body.endsWith(")")) {
-    const cand = body.slice(ri + " (reason: ".length, -1);
+  let said: string | undefined;
+  // v0.6 (ADR-0023 A): the owner's words are the LAST body segment, so they
+  // come off the end FIRST; the reason is then read from what remains, as
+  // before. A fact that merely ENDS in either shape round-trips (documented,
+  // accepted - same trade as the reason).
+  // v0.6 C1 (R28 F-A/F-C): only a STAMPED decision HAS an owner-said
+  // segment at all - header owner (HEADER_RE already means 8 hex) plus kind
+  // decision. On anything else the marker stays part of the fact: pre-v0.6
+  // entries containing it parse exactly as before v0.6, and no seat can
+  // mint an owner quote through fact or reason.
+  const si = kindWord === "decision" && owner !== undefined ? body.lastIndexOf(" (owner said: ") : -1;
+  if (si >= 0 && body.endsWith(")")) {
+    const cand = body.slice(si + " (owner said: ".length, -1);
     if (cand !== "") {
-      fact = body.slice(0, ri);
+      fact = body.slice(0, si);
+      said = cand;
+    }
+  }
+  const ri = fact.lastIndexOf(" (reason: ");
+  if (ri >= 0 && fact.endsWith(")")) {
+    const cand = fact.slice(ri + " (reason: ".length, -1);
+    if (cand !== "") {
+      fact = fact.slice(0, ri);
       reason = cand;
     }
   }
@@ -159,6 +186,7 @@ export function parseEntry(content: string): ParsedEntry {
     ...(ends !== undefined ? { ends } : {}),
     fact,
     ...(reason !== undefined ? { reason } : {}),
+    ...(said !== undefined ? { said } : {}),
   };
 }
 
@@ -197,6 +225,7 @@ export function toEntries(
         mission,
         fact: p.fact,
         ...(p.reason !== undefined ? { reason: p.reason } : {}),
+        ...(p.said !== undefined ? { said: p.said } : {}),
         at,
       });
   }
@@ -242,21 +271,29 @@ export function currentLedger(entries: LedgerEntry[], closed?: ReadonlySet<strin
     (e) =>
       e.kind !== "retire" &&
       !replaced.has(e.id) &&
-      !usedApproval(e, closed) &&
+      !usedEntry(e, closed) &&
       (e.kind !== "status" || winners.get(statusKey(e))?.id === e.id),
   );
 }
 
-/** v0.5.8: an approval whose `ends` row is known closed is used. Without
- * closed-row knowledge nothing is used (today's view, never a guess). */
-export const usedApproval = (e: { kind: string; ends?: string }, closed?: ReadonlySet<string>): boolean =>
-  e.kind === "approval" && e.ends !== undefined && closed !== undefined && closed.has(e.ends);
+/** v0.6 (ADR-0023 B): an approval OR decision whose `ends` row is known
+ * closed is used. Without closed-row knowledge nothing is used (never a
+ * guess). v0.5.8 introduced this for approvals only. */
+export const usedEntry = (e: { kind: string; ends?: string }, closed?: ReadonlySet<string>): boolean =>
+  (e.kind === "approval" || e.kind === "decision") &&
+  e.ends !== undefined &&
+  closed !== undefined &&
+  closed.has(e.ends);
 
-/** v0.5.8: the rows named by `ends` on approvals no explicit end replaced -
- * the only ids worth a closed-row lookup. */
+/** v0.5.8 name kept as an alias so callers compile (ADR-0023 B). */
+export const usedApproval = usedEntry;
+
+/** v0.5.8: the rows named by `ends` on approvals and decisions no explicit
+ * end replaced - the only ids worth a closed-row lookup. */
 export function endsToCheck(entries: LedgerEntry[]): string[] {
   const out = new Set<string>();
-  for (const e of currentLedger(entries)) if (e.kind === "approval" && e.ends !== undefined) out.add(e.ends);
+  for (const e of currentLedger(entries))
+    if ((e.kind === "approval" || e.kind === "decision") && e.ends !== undefined) out.add(e.ends);
   return [...out];
 }
 
@@ -280,8 +317,9 @@ export function supersededMap(entries: LedgerEntry[], closed?: ReadonlySet<strin
     if (w !== undefined && w.id !== e.id && !out.has(e.id)) out.set(e.id, w.id);
   }
   // v0.5.8: an approval whose row closed is used; an explicit end wins.
+  // v0.6 (ADR-0023 B): decisions with `ends` count too.
   for (const e of entries)
-    if (usedApproval(e, closed) && !out.has(e.id)) out.set(e.id, `used:${e.ends as string}`);
+    if (usedEntry(e, closed) && !out.has(e.id)) out.set(e.id, `used:${e.ends as string}`);
   return out;
 }
 
@@ -295,8 +333,9 @@ export function inForceFor(entries: LedgerEntry[], mission: string, closed?: Rea
   return currentLedger(entries, closed).filter((e) => e.scope === "rig" || e.mission === mission);
 }
 
-/** The body an in-force view shows: the fact, plus its reason if any. */
-export const entryBody = (e: LedgerEntry): string => formatBody(e.fact, e.reason);
+/** The body an in-force view shows: the fact, its reason if any, and the
+ * owner's own words if the entry carries them (v0.6). */
+export const entryBody = (e: LedgerEntry): string => formatBody(e.fact, e.reason, e.said);
 
 /** T19a (fixed point 4): the search marker for a superseded or retired
  * ledger entry's content; "" for anything else (plain, retire entries
@@ -314,13 +353,38 @@ export function supersedeMarker(content: string, superseded: Map<string, string>
 
 /** v0.5.5 (ADR-0019 amended 2026-11-14): an approval counts as the owner's
  * (authoritative) only when it carries the owner-turn stamp; an unstamped
- * one is shown as "owner not checked" with class recorded. */
+ * one is shown as "owner not checked" with class recorded.
+ * v0.6 (ADR-0023 A): a stamped DECISION counts the same way. */
 export const ownerChecked = (e: { kind: string; owner?: string }): boolean =>
-  e.kind === "approval" && typeof e.owner === "string" && /^[0-9a-f]{8}$/.test(e.owner);
+  (e.kind === "approval" || e.kind === "decision") &&
+  typeof e.owner === "string" &&
+  /^[0-9a-f]{8}$/.test(e.owner);
 
-/** v0.5.5: " (owner not checked)" for an unstamped approval's content, ""
- * for anything else - the visible words beside the recorded class. */
+/** the word "owner" anywhere, case-insensitive, on a word boundary */
+const OWNER_WORD_RE = /\bowner\b/i;
+
+/** C2 (R28 F-B): the ONE ownerMark rule, on a parsed entry - true when the
+ * entry claims owner authority it does not carry: an unstamped approval, or
+ * an unstamped decision whose fact or reason names the owner (the p4e
+ * d-07f69b88 case). Any other kind (plain, retire, status) is never marked.
+ * The digest label, the ask decision list and the reader flag all use this. */
+export function ownerUnchecked(e: { kind: string; owner?: string; fact: string; reason?: string }): boolean {
+  if (ownerChecked(e)) return false;
+  if (e.kind === "approval") return true;
+  return (
+    e.kind === "decision" &&
+    (OWNER_WORD_RE.test(e.fact) || (e.reason !== undefined && OWNER_WORD_RE.test(e.reason)))
+  );
+}
+
+/** v0.5.5: " (owner not checked)" for an unstamped approval's content.
+ * v0.6 (ADR-0023 A): also for an UNSTAMPED decision whose fact or reason
+ * names the owner - a decision claiming the owner's authority without the
+ * stamp is shown as unchecked (the p4e d-07f69b88 case). "" for anything
+ * else - the visible words beside the recorded class. C2: same rule as
+ * ownerUnchecked, one definition. */
 export function ownerMark(content: string): string {
   const p = parseEntry(content);
-  return p.kind === "approval" && !ownerChecked(p) ? " (owner not checked)" : "";
+  if (p.kind === "plain" || p.kind === "retire") return "";
+  return ownerUnchecked(p) ? " (owner not checked)" : "";
 }

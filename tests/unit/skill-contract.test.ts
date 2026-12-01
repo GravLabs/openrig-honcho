@@ -93,7 +93,7 @@ describe("rig-memory skill and the MCP tool list agree", () => {
     for (const t of all) expect(body(), `skill explains \`${t}\``).toMatch(new RegExp("`" + t + "[`(]"));
     // tool-shaped names in backticks, e.g. `stale_review` or `retire(id, reason)`
     const named = new Set([...body().matchAll(/`([a-z_]+)(?:\(|`)/g)].map((m) => m[1] as string));
-    const known = new Set([...all, "supersedes", "ends_with", "keep", "kind", "decision", "approval", "status", "about"]);
+    const known = new Set([...all, "supersedes", "ends_with", "by_owner", "keep", "kind", "decision", "approval", "status", "about"]);
     // full MCP names must be one of the two real forms (installed by the installer, or
     // loaded as a plugin) of a tool that exists
     const full = /^mcp__(?:plugin_openrig-honcho_)?rig_memory__([a-z_]+)$/;

@@ -59,10 +59,11 @@ describe("v0.5.8 ledger: the ends field", () => {
     expect(currentLedger(es, new Set([Q2])).map((e) => e.id)).toEqual(["d-aaaa0001", "d-aaaa0002"]);
   });
 
-  test("only approvals are ever used; a decision with an ends-shaped header is untouched", () => {
-    expect(usedApproval({ kind: "decision", ends: Q1 }, new Set([Q1]))).toBe(false);
+  test("v0.6 (ADR-0023 B): approvals AND decisions are used; other kinds never are", () => {
+    expect(usedApproval({ kind: "decision", ends: Q1 }, new Set([Q1]))).toBe(true);
     expect(usedApproval({ kind: "approval", ends: Q1 }, new Set([Q1]))).toBe(true);
     expect(usedApproval({ kind: "approval" }, new Set([Q1]))).toBe(false);
+    expect(usedApproval({ kind: "status", ends: Q1 }, new Set([Q1]))).toBe(false);
   });
 
   test("search marks a used approval; an explicit retire still wins", () => {

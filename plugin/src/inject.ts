@@ -45,6 +45,9 @@ export interface InjectionDecision {
   /** v0.5.5 (ADR-0019 amended 2026-11-14): approvals only - false when the
    * entry carries no owner-turn stamp ("owner not checked", class recorded). */
   ownerChecked?: boolean;
+  /** C2 (R28 F-B): set by the reader on decisions - claims owner authority
+   * without the stamp (ledger.ts ownerUnchecked, the one rule). */
+  ownerUnchecked?: boolean;
   /** v0.5.9 (ADR-0019 amended 2026-11-23): how many repository files the
    * entry names changed after it was written (changed.ts); absent = none or unknown. */
   changed?: number;
@@ -179,11 +182,14 @@ const X3_RE = /^\s*(From:|To:|Sent:|---|↩|<system-reminder)/;
 
 /**
  * T14g (review T14-F1): breaks a "\n" split misses but consumers with
- * Unicode line semantics treat as line starts (lone CR, U+2028, U+2029,
- * NEL). Normalise FIRST, then split on "\n" - the output then only ever
- * has "\n" breaks.
+ * Unicode line semantics treat as line starts (LF, lone CR, U+2028,
+ * U+2029, NEL). Normalise FIRST, then split on "\n" - the output then only
+ * ever has "\n" breaks. Exported (v0.6 C1, R28 F-I) as THE shared break
+ * set: remember collapses every break in fact and reason to a single space
+ * with it, so a fact cannot forge a digest heading. LF joins the set for
+ * that use; for x3 it is a no-op (normalise to "\n", then split on "\n").
  */
-const BREAK_RE = /\r\n?|\u2028|\u2029|\u0085/g;
+export const BREAK_RE = /\r\n?|\n|\u2028|\u2029|\u0085/g;
 /**
  * T14g: invisible/format chars X3_RE's ^\s* never sees but a reader (model
  * or strip-first normalizer) steps over to reach "From:". A leading run is
@@ -382,7 +388,7 @@ function fillSections(sections: string[], header: string, cap: number, hint: str
 function decisionLabel(now: string, d: InjectionDecision, extra?: string): string {
   return [
     isText(d.id) ? d.id : "",
-    d.kind === "approval" ? (d.ownerChecked === false ? "approval, owner not checked" : "approval") : d.kind === "status" ? "status" : "",
+    d.kind === "approval" ? (d.ownerChecked === false ? "approval, owner not checked" : "approval") : d.kind === "status" ? "status" : d.kind === "decision" && d.ownerUnchecked === true ? "owner not checked" : "",
     ageLabel(now, d.at) ?? "",
     extra !== undefined && extra !== "" ? extra : "",
     typeof d.changed === "number" && d.changed > 0 ? changedLabel(d.changed) : "",
