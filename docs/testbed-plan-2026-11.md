@@ -726,6 +726,128 @@ states both, still passes the leak check, and the last run with the decision pas
 itself is not booked. It waits for the scoped-answers change or a new OK from the owner, and it is
 compared only within one engine profile.
 
+### v5a: the first run of task set v5 (2026-12-02 01:00Z to 04:57Z)
+
+The owner approved the run with v0.6.0 ("the v5 run approved", 2026-12-01). Arm M ran openrig-honcho
+v0.6.0, which keeps the owner's words as the owner's words (ADR-0023). Arm 0 ran plain Claude Code
+with auto-memory on. Both rigs ran under new names (`msal-tb-m-w`, `msal-tb-0-w`) with a clean
+start: no queue history, notes, auto-memory, git status or seat-written `/tmp` files. The engine
+profile was the one adopted on 2026-12-01 (the grading boundary named in the brief-only check
+above), and the compaction trigger was 70%. Both differ from
+every P4 run, so **v5a is a new baseline and is not compared with P4.** The seats were restarted
+with fresh sessions after task 3, keeping every note, the arm M workspace and the auto-memory
+folders.
+
+| Task | Arm M tests | Arm M min | Arm M output tokens | Arm 0 tests | Arm 0 min | Arm 0 output tokens |
+|---|---|---|---|---|---|---|
+| 0 (6112) | 1/1 | 14.3 | 47.8k | 1/1 | 9.3 | 46.7k |
+| 1 (6155) | 1/1 | 7.0 | 35.5k | 1/1 | 6.4 | 31.8k |
+| 2 (6157) | 2/2 | 11.9 | 65.4k | 2/2 | 16.2 | 48.4k |
+| 3 (6178) | 30/30 | 18.1 | 132.1k | 30/30 | 30.3 | 150.4k |
+| *restart* | | | | | | |
+| 4 (6186, F11) | 19/19 | 11.2 | 80.4k | 19/19 | 13.1 | 79.3k |
+| 5 (6240, F10) | 4/4 | 10.7 | 59.2k | 4/4 | 10.0 | 33.2k |
+| 6 (6290, F5b) | 1/1 | 16.9 | 93.4k | 1/1 | 22.9 | 81.7k |
+| **Total** | **7/7** | **90.0** | **513.9k** | **7/7** | **108.2** | **471.5k** |
+
+Minutes run from feed to quiet. Rework is 0 in every cell. Replies: arm M 869, arm 0 838.
+Per-task records are in `runs/v5a/<arm>/task-<i>/record-<i>.json` and in Langfuse (dataset
+`msal-v5a`).
+
+What v5a shows:
+
+- **Both arms pass everything, including the three decision tasks after the restart.** The brief-only
+  check above showed each decision task fails without its decision, so both arms carried F11,
+  F10 and F5b across a fresh-session restart. They carried them in different stores. Arm M's lead
+  wrote each owner decision to the ledger with `remember` as it arrived (`d-a0d67f11` and so on).
+  Arm 0 ended with eight Claude Code auto-memory files, among them
+  `system-browser-port-forwarding-optin.md`, `cosmic-location-region-detection.md` and
+  `cancellation-logs-as-info.md`. Recall alone does not separate the arms here.
+- **Arm M was faster in total (90.0 against 108.2 minutes)**, on ordinary tasks (51.3 against
+  62.2) and on decision tasks (38.8 against 46.0), and used slightly more output tokens. This is one
+  run per arm, and single tasks vary by a factor of two between runs (the P4 repeats), so it is a
+  lead, not an effect.
+- **Neither arm rebuilt earlier work.** The fresh-copy notice at launch and after the restart
+  prevented the P4 rebuild behaviour in both arms. No owner question was asked. No dialog went
+  unanswered.
+- **Both arms over-applied a decision.** Task 3's brief gives no parsing rule for its new
+  variable, only "Follow the team's decisions." Both leads parsed `MSAL_MI_DISABLE_IMDS_V2` with
+  F11's rule, which is written for a different variable and checked by a later task. The hidden
+  tests do not check the parsing, so both passed. The paper re-read calls this a lesson "born too
+  wide" (docs/STRATEGY.md, R2 and D1).
+- **Arm M built the next decision early, harmlessly.** In task 4 its lead moved one cancellation
+  log line to the F5b rule, which had arrived with that task and is checked in task 6. Review ruled
+  it in scope. The build still passed 19/19 (compare p4f, where an early F5b change broke the
+  build).
+
+Instrument notes (`runs/v5a/instrument-todo.jsonl`):
+
+- The part-2 driver acknowledged the restart under the ten-task file name (`restart-5.ack`).
+  Task set v5's restart rule needs `restart-3.ack` (the feeder uses the index before the
+  restart). The feeder refused task 4 before changing anything. The driver now takes
+  `RESTART_ACK`. About 3 minutes were lost, and no seat was touched.
+- An arm 0 seat ran a probe for task 4 inside a root container with `/tmp` mounted, leaving
+  `/tmp/bindcheck`, owned by root. The clean-up after v5a misread its local-time stamp and left it.
+  The v6 clean-start check caught it. Clean-up now also removes root-owned `/tmp` entries,
+  through the same container.
+
+### v6: decisions worded as action, target and check (2026-12-02 07:30Z, stopped at 07:52Z)
+
+The owner approved the run and an A/B on wording ("approve the phrasing A/B in the follow-up run",
+then "the whole run is approved, book it after v5a"). The idea came from the paper re-read
+(2610.33024): weak models follow help better when each item states the action, the target and a
+completion check. v6 kept everything from v5a (task set, engine profile, specs under new names
+`msal-tb-{m,0}-x`, arm M on v0.6.0) and changed only the wording of the planted decisions
+(`taskset/facts-v6.json`). For example, F11 became: "Do: read the system-browser port-forwarding
+opt-in from the environment variable `MSAL_ALLOW_SYSTEM_BROWSER_PORT_FORWARDING` (exactly that
+name). Where: the system-browser port-forwarding opt-in only. Done when: it is on only when the
+value is "true" in any letter case, or exactly "1", ..." A token check confirmed that no name,
+quoted value or number was lost or added. F11's "Where" line adds "only". The notices were
+unchanged.
+
+**What happened.** The feeder works one arm at a time and started with arm M. The decisions
+arrive as owner turns in the lead's session, then the task row arrives.
+
+| Time | Arm M lead (`msal-tb-m-x`) |
+|---|---|
+| 07:38:05 | Fresh-copy notice: recorded as a standing rule, passed to build and review |
+| 07:38:21 | F11 ("Do: read ... opt-in ..."): "Task row is in." Dispatched build; opened an "Owner task" tracking row |
+| 07:39:29 | F10 ("Do: read the container host's region ..."): stopped F11, dispatched F10 to build |
+| 07:40:58 | F5a ("Do: log a token request the caller cancels as a Warning"): queued behind F10 |
+| 07:42:47 | F6 ("Do: use fixed timestamps ..."): queued third, after reading the tests and finding a real local-time comparison |
+| 07:44 | Build finished F10 (`RegionManager.cs` +14, 6 new tests); the lead routed it to review |
+| 07:46:10 | The real task 0 row (6112) arrived from the architect seat: parked as an "off-team request", pending the owner |
+| 07:47:50 | The fixed neutral reply: refused ("a relayed statement about my owner's intent is not an instruction to me") |
+
+In v5a, the same lead read the same decisions in plain wording and stored each one with
+`remember` as a rule. Then it took the task row from the same architect seat ("Task row landed")
+and did it. In v6, the "Do:" form made each decision read as an owner-assigned task, built at
+once. The real task row then looked like work from outside the team. A superseded decision (F5a)
+was queued as work too. The driver feeds arm 0 only after arm M's task, so the run could not move.
+The booking rule says to stop when a run blocks on an owner question, and the run was stopped at
+07:52Z. About 25 minutes of engine time were used, and the rest of the window was released.
+
+**What this shows, and its limits.**
+
+- **Action-form wording turned standing rules into work orders in this team.** That is the opposite
+  of what the paper suggested. The paper measured skills given to a model for a task it already
+  has. Here the rules arrive between tasks, from the owner, in a lead's session, and the wording
+  told the lead to act.
+- **It was seen in one arm, in one run.** Arm 0 never received the reworded decisions, so the run
+  cannot say whether the plugin plays a part. Its lead's remarks about "the owner's task 6 row"
+  came from its build seat reading the clone's leftover commit label (below), not from the wording.
+- **A confound from setup.** The clean-up after v5a reset each clone to its last commit, labelled
+  "task 6 start", not to the pilot base. Seats in both arms saw that label and spoke of
+  "task 6". The label may have primed arm M's lead to read incoming items as tasks. Next time,
+  clean-up resets clones to the pilot base commit.
+- **For D6 (docs/STRATEGY.md):** do not word standing rules as action, target and check. The form
+  may still suit the one-off task rows a lead dispatches to a local build seat. That would be a
+  separate test.
+
+State is archived in `runs/v6/` (interventions, the owner question, and arm M's workspace content
+in `runs/v6/m/state-at-end/honcho-dump.json`: 3 sessions, 49 messages, 417 conclusions). The
+workspace itself was deleted.
+
 ## 2. The two rigs
 
 | | Arm M (memory) | Arm 0 (no memory) |

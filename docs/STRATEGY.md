@@ -504,8 +504,10 @@ flowchart LR
     as `remember`'s) move into the next turn's context (2604.25850).
   - **D6, advisory label.** What the plugin injects carries a one-line note that it is
     advisory context, not instruction (2610.00093). Phrasing entries for local models as
-    action, target and done-check is measured first, as an A/B in the follow-up test-bed
-    run after v5 (A/B approved by the owner 2026-12-01; 2610.33024).
+    action, target and done-check (2610.33024) was tried in test-bed run v6 (2026-12-02) and
+    backfired: the lead read the reworded owner decisions as tasks, built them at once, and
+    parked the real task as off-team work. Standing rules stay in plain wording; the form may
+    still suit one-off task rows (docs/testbed-plan-2026-11.md, v6).
   The measurement half of R3 and R4 ships before the hold lifts, as v0.5.13 (ADR-0022):
   the model id on each outcome, and shown-versus-used counts in the memory report. They
   are the usage data the hold waits for. Not borrowed from this pass: model-written skills,
