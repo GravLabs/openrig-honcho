@@ -9,10 +9,15 @@ The research pass (`~/review-scratch/openrig-honcho/research-rsi-2026-11/REPORT.
 things our evidence cannot show yet:
 
 - **The model matters.** The same help can raise one model's score and lower another's (+31.1
-  against -8.8 points, 2610.33024). A rig mixes models: the lead seats run on Claude, the build
+  against -8.8 points on 103 task-skill pairs chosen for that gap; across all 607 tasks every
+  model gained a little, 2610.33024). A rig mixes models: the lead seats run on Claude, the build
   and review seats on a local model. The outcome log records neither.
-- **Shown is not used.** Weak models often fail to act on help they are given (2605.30621). A
-  skill offered on every turn was opened in 0.5% of runs (2610.14216). Our own T21 lead saved
+- **Shown is not used.** Weak models often fail to act on help they are given (2605.30621).
+  Skills offered on every turn were opened in 0 of 198 listings (46 of 1,263 in a later test),
+  while the same advice tied to the files a task touches reached the agent (2610.14216). Even
+  loading is not following: weak executors broke rules already in the help they had loaded
+  (86% of their failures, 2610.33024), so the acted measure below is an upper bound on use.
+  (Citations corrected 2026-12-01 after a full re-read of each paper.) Our own T21 lead saved
   an owner rule to Claude Code's private memory instead of the ledger. The log counts what was
   shown, and for the claim pointer whether a search followed. It cannot say whether a decision,
   lesson or pointer entry was ever acted on.

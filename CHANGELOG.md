@@ -1,6 +1,15 @@
 # Changelog
 
-## v0.6.0 (unreleased)
+## v0.6.1 (2026-12-03)
+
+Honcho 3.7 support. The openrig Honcho server moved to 3.7.0 on 2026-12-02 (owner request), and
+`status` reported every seat UNHEALTHY with "server version 3.7.0 is not a tested version";
+hooks and memory writes were never blocked.
+
+- **3.7.x is a tested server line.** `status` accepts 3.5.x, 3.6.x and 3.7.x, so an operator
+  rollback to 3.6.1 also stays healthy. The full gate ran against the live 3.7.0 server.
+
+## v0.6.0 (2026-12-01)
 
 Owner words stay owner words (ADR-0023). In a test-bed run a lead recorded the owner's neutral
 reply ("apply the rule as written, and use your judgment where it is silent") as an "owner

@@ -8,7 +8,7 @@
 // path+method must exist in the live OpenAPI; every request body field we
 // send must exist in the request schema with a compatible type; every query
 // param we set must be declared; every response field we read must exist.
-// info.version must be on a tested line (3.5.x or 3.6.x, O9) — the same exact
+// info.version must be on a tested line (3.5.x, 3.6.x or 3.7.x, O9) — the same exact
 // major.minor rule as the status report (versionAccepted below, imported, not
 // copied), and a server upgrade onto any other line FAILS this gate by design,
 // so the drift is caught before users hit it.
@@ -294,7 +294,7 @@ describe("contract: real server OpenAPI (read-only) vs plugin/src/honcho.ts", ()
     expect(calls.length).toBe(CALLS.length);
   });
 
-  t("info.version is on a tested line - 3.5.x or 3.6.x (drift off the lines fails the gate by design)", () => {
+  t("info.version is on a tested line - 3.5.x, 3.6.x or 3.7.x (drift off the lines fails the gate by design)", () => {
     expect(versionAccepted(spec?.info?.version)).toBe(true);
   });
 

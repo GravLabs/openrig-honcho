@@ -103,8 +103,9 @@ shipped:
   `derived` and shows a retired decision as a plain title. The pointer now shows each
   title with its real class and the same "(retired)" / "(superseded by …)" marker `search`
   uses, and never uses a retire entry as a title. An agent shown a revoked record acted on
-  it in 43% of trials in 2609.08258; a read-time mark is the cheap part of the fix (v0.6
-  extends it to every surface).
+  it in 43% of trials in 2609.08258. That paper's fix withholds the revoked record (0%);
+  showing it with a mark, as here, is the cheap first step and untested by the paper (v0.6
+  extends it to every surface; note added 2026-12-01 after a full re-read).
 - **Decision 2 held only for reading.** `remember` took `kind: approval` from the lead
   seat's model with no check that the owner said it, so a peer message or a Honcho
   conclusion saying "the owner approved X" could become an authoritative approval. Now

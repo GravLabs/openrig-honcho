@@ -75,9 +75,10 @@ import { outcomesFile } from "./outcomes.ts";
 import { statsFrom, type SeatStats } from "./stats.ts";
 
 /** The Honcho server version lines this plugin is tested against
- * (ADR-0006 O3; O9 widened 3.5.0-only to these two lines, so a live 3.6.x
- * server - and an operator rollback to 3.5.0 - both stay healthy). */
-export const TESTED_VERSION_LINES = ["3.5", "3.6"];
+ * (ADR-0006 O3; O9 widened 3.5.0-only to two lines; 3.7 added 2026-12-02 after
+ * the server moved to 3.7.0 - an operator rollback to 3.6.x or 3.5.x stays
+ * healthy). */
+export const TESTED_VERSION_LINES = ["3.5", "3.6", "3.7"];
 
 /** True when v ends in a full X.Y.Z whose major.minor is a tested line.
  * Parsed, never a suffix match: endsWith("3.5.0") accepted "13.5.0" (O9),

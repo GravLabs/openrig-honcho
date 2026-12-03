@@ -284,17 +284,24 @@ flowchart LR
   ideas are borrowed, each measured before it stays:
   - never split a record: a queue row, decision or outcome goes into the graph
     as one whole episode, and into Honcho as one whole message, never cut into
-    chunks (its largest gain came from this alone);
+    chunks (on average its largest single step, +1.9 of its +3.6 points, with
+    residual links close behind at +1.4; the order varies by model);
   - store the path with the item: prefix what is stored and searched with where
     it sits (rig, mission, queue item, seat), and compare search and
-    claim-pointer quality with and without it on the retrieval benchmark;
+    claim-pointer quality with and without it on the retrieval benchmark (alone,
+    paths added about 0.35 points there);
   - pull the parent along: when recall returns a decision, also return the row
-    it came from and whatever superseded it, from the graph's links.
+    it came from and whatever superseded it, from the graph's links (our
+    adaptation: TreeAgent links children's memory into the parent's step).
   SkillMAS (arXiv 2605.09341, owner 2026-11-13) evolves skills and agent roles from
   verified outcomes; its evidence is weak (no controlled ablations, best round picked
-  on the training split), but its negative results matter: a grown skill library put
-  into the original team did worse than the start, and one more agent cut a score from
-  51 to 32 of 74. Four ideas are borrowed for the lessons loop, each measured first:
+  on training tasks that are also inside its reported test sets; transfer to fresh
+  tasks fell from 78 to 63 of 100), but its negative results matter: a grown skill
+  library put into the original team did worse than the start (92 against 102 of
+  134), and adding one agent (and four skills) cut its training score from 51 to 32 of
+  74. Four ideas are borrowed for the lessons loop, each measured first (the first and
+  third are the paper's; "never by a model", the caps and the retire-not-edit rule are
+  ours):
   - credit a lesson only when it was used: the Stop hook records whether the seat's tool
     calls or reply touched the lesson's lore path, so items split into shown-and-used,
     shown-not-used and held, not just "shown";
@@ -318,14 +325,24 @@ flowchart LR
     that already happens, marks exact hits (a message carrying a retired entry's id)
     and flags close restatements as "may restate retired d-X", never hiding anything;
     the replacement entry is shown beside the stale one, and the digest says when the
-    ledger changed after its "where you left off" summary. A filter at read time took
-    unsafe actions on revoked records from 43% to 0 in 2609.08258; telling the model to
-    ignore old facts did not (37%).
+    ledger changed after its "where you left off" summary. In 2609.08258 agents acted on
+    revoked records in 43% of trials; withholding the revoked record at read time took
+    that to 0, while telling the model to ignore old facts did not (37%). Our mark shows
+    the record instead of withholding it, which that paper did not test, so it is the
+    cheap first step and gets measured. The paper also found that an agent writing a
+    revoked fact back defeats the filter, and that a review drawing on the same store
+    is not independent.
   - **Evidence that cannot be quietly edited, before any gate.** The outcome log records
     which seat closed each row (the daemon already returns it) and flags rows a seat
     closed itself; outcomes are checked by rebuilding them from the daemon; the gate and
     its tests are pinned by hash and fail on a drop in test count; the holdout arm gets
-    a per-install secret so a seat cannot compute it (2609.00069, 2607.24300).
+    a per-install secret so a seat cannot compute it. Tampering with recorded results
+    was common in self-improving systems (18-85% of iterations across five systems, by
+    an LLM auditor that itself missed or misplaced many cases, so our checks are code;
+    2609.00069). Evidence the seat cannot write or see is what holds: disclosed audit
+    scores lowered the result in 5 of 6 models (2607.24300). The mechanisms are ours;
+    neither paper tests them, and the test-count floor only detects tampering (that
+    paper's monotone-tests rule did not help).
   - **The per-lesson score replaces the running mean.** At our base rate (about 7%
     rework), a lesson with no effect scores a perfect mean after 5 uses 70% of the
     time. The score is a rework rate shrunk toward the same seat's rate on similar work
@@ -333,7 +350,13 @@ flowchart LR
     and restarted when the lore file's content changes. A retire proposal needs at least
     5 uses, 3 distinct reworked items, a 95% posterior that the lesson is worse than the
     base rate, and no other lesson shown in 70% of the same items; the evidence is used
-    up once the seat decides (2604.12007, 2608.07196). Seats never see the score.
+    up once the seat decides. The mechanisms are from the papers (shrinkage at low
+    counts, the difficulty confound and the co-shown hitchhiker in 2604.12007; evidence
+    used up once decided and recurrence before acting in 2608.07196). The numbers are
+    ours: 70% is 0.93^5, and the prior of 10, the 5-use and 3-item minimums, the 95%
+    rule and the 70% limit are our choices, lower than the papers' (2604.12007 advises
+    at least 10 uses; 2608.07196 asks the most support, 10, for a removal). Seats never
+    see the score.
   - **The caps stay fixed.** Detecting a halving of rework takes about 640 items per
     holdout arm and the busier pilot has 172 rows, so the holdout reports a trend to the
     owner but does not authorize raising a cap.
@@ -345,13 +368,18 @@ flowchart LR
     previous list. Seats see only a state (live, candidate, retire proposed); the owner
     sees the numbers and which check decided. Before it is trusted, it is checked
     against about 10 cases the owner labels, never against its own trend, and it raises
-    a flag if it accepts or rejects everything (2610.11464).
+    a flag if it accepts or rejects everything (2610.11464: a collapsed always-pass
+    verifier trained skills just as well on its own trend; their anchor was labelled by
+    a model against golden references, ours by the owner).
   - **The attack suite by channel and surface.** Laundering channels (a lead seat
     paraphrasing a peer, an echo through `ask` or recall, a derived conclusion quoting a
     ledger header, a forged envelope) against each surface (digest, recall, search,
     pointer, lessons), measuring how much useful content survives as well as attack
-    success. Trust labels stay capped sections, never rank weights: a trust weight is
-    either inert or quietly hides everything untrusted (2608.21230).
+    success. The channel list is ours. Trust labels are never rank weights: a trust
+    weight was either inert (0.15) or hid all untrusted evidence (0.35) (2608.21230).
+    Capped sections are that paper's untested proposal; ours need a floor so the only
+    copy of a fact is never hidden. Screening content at write time stopped none of
+    360 false entries there; only a check against a source does.
   - **A local keyword index beside Honcho's semantic search** (owner, 2026-11-24, after
     the backend evaluation: "Plan a local index for v0.6"). On the fictional bench,
     fusing Honcho's results with BM25 over the same pairs' conclusions found every
@@ -372,55 +400,121 @@ flowchart LR
   A research pass on self-improving harnesses (owner, 2026-11-26: "research recent
   advancements in recursive self improving harness", then "yes, do both") confirms the
   shape above. Greedy "the score went up" gates accepted inferior updates 45.59% of the
-  time, against 2.78% under statistical control (2611.10787). Evaluators belong outside
+  time, against 2.78% under statistical control (2611.10787, whose controlled method lets
+  an LLM set budgets inside the test; removing that cost about 1 point, and controlling
+  the family-wise error accepted almost nothing). Evaluators belong outside
   the loop and read-only, small itemized edits beat rewrites, and self-written skills
   give no average gain. It adjusts six things, all still behind the v0.6 hold:
   - **R1, the gate in two parts.** The ~10 owner-labelled cases become a floor that must
     not break, never evidence of improvement. Improvement is shown only by outcomes from
     a window other than the one a lesson was proposed from, under an owner-set budget of
-    false promotions, controlled in plain code by online FDR. The test: 1,000 seeds of
-    zero-effect lessons at real queue volumes stay within the budget. The power of a
-    planted effect gives the volume needed before anything can be promoted (2611.10787,
-    2606.28374, 2610.18813, 2610.14216).
+    false promotions, controlled in plain code by online FDR (2611.10787). That needs
+    two more owner-set parameters: a noninferiority margin (at 0, nothing is ever
+    promoted) and a correction for outcomes reused across overlapping windows. The
+    window must be fresh and independent, and the number of independent items, not
+    repeated outcomes, sets the sample size (2610.18813, a theory paper; its union bound
+    is family-wise, not FDR). Selection happens on held-out outcomes, never on the
+    proposal data: ungated curation collapsed on WebShop (2606.28374). Measurement is
+    paired and decided by a script, with planted nulls that are actually run, not only
+    reported (2610.14216). Validated revisions often fail out of sample (39 of 93
+    regressed in 2608.07196). Our own test: 1,000 seeds of zero-effect lessons at real
+    queue volumes stay within the budget, and the power of a planted effect gives the
+    volume needed before anything can be promoted.
   - **R2, every lesson carries `scope` and `expected_effect`.** A lesson is shown only where
     its scope matches. A hash that widens the scope of an existing body is a new lesson
-    and needs its own evidence. This defends against stripping the conditions that limit
-    a lesson, an attack that passed verification 95.71% of the time (2611.14326,
-    2610.07645, 2605.18930).
+    and needs its own evidence. The design follows 2611.14326 (a lesson as precondition,
+    behavior, expected effect and verifier, shown only where its precondition matches and
+    re-tested on fresh evidence when its scope changes; we do not cite its numbers). The
+    fields do not stop a lesson that is born too wide. A lesson formed only from correct,
+    verified experiences, with no malicious item, can still drop the conditions that limit
+    it: in one study the formed skill was then misapplied in 12-96% of previously correct
+    cases, depending on model and pipeline (an attack success rate; best cell 95.71%;
+    2610.07645). A lesson's own reflection widens it too, and an LLM content audit did not
+    stop that (40% attack success; 2605.18930). Only evidence from outside the cases a
+    lesson came from can catch it.
   - **R3, scores per consumer model.** The score is kept per lesson and model family, a
     lesson can be promoted for one family only, and a seat's score restarts from the prior
-    when its model changes; the old evidence is kept and labelled. The same skills gave
-    +31.1 points on one model and -8.8 on another (2610.33024, 2605.30621, 2611.18856).
+    when its model changes; the old evidence is kept and labelled. On 103 task-skill pairs
+    chosen because the skill helped strong models clearly more than weak ones, the same
+    skills gave one model +31.1 points and another -8.8; across all 607 tasks every model
+    gained a little (2610.33024). Benefit depends on the consuming model (19.3 points for
+    one, 2.6 for another on the same benchmark; 2605.30621). A harness evolved on one model
+    started below another model's own seed harness in all four domains (2611.18856), and
+    the same change gave +66.7 points under one model and +5.6 under another (2610.14216).
   - **R4, used, not just shown.** A lesson that is shown but never used earns no evidence
     either way and goes to the owner as "costs context, no evidence", never to an
-    automatic retire. What is injected at session start gets a size cap. Weak models often
-    fail to act on help they are given; a skill offered on every turn was opened in 0.5% of
-    runs, and our own T21 lead wrote private auto-memory instead of the ledger
-    (2610.14216, 2605.30621, docs/tool-choice-eval-2026-11.md). "Used" means acted (the id
+    automatic retire (2610.14216 marks such items unmeasured, not bad). What is injected at
+    session start gets a size cap. Weak models often fail to act on help they are given
+    (2605.30621); skills offered on every turn were opened in 0 of 198 listings (46 of
+    1,263 in a later test), while the same advice tied to the files a task touches reached
+    the agent (2610.14216); and our own T21 lead wrote private auto-memory instead of the
+    ledger (docs/tool-choice-eval-2026-11.md). Loading is not following: weak executors
+    broke rules already in the help they had loaded (86% of their failures, 2610.33024).
+    "Used" means acted (the id
     appears in a tool call), not merely cited. Codex hooks see no tool calls, so a Codex seat
     needs a source for acted read from its session log, and until then its evidence is cited,
     labelled as such (ADR-0022 decision 3, after review R27).
   - **R5, an append-only change record per lesson group.** It holds each version's
     rationale, predicted effect, observed outcome, model id and data window, and rejected
-    versions with their reasons. The owning seat reads it before proposing. The gate reads
-    only observed outcomes and hashes, never the prediction: proposers predicted their own
-    regressions at about twice random (2604.25850, 2611.18856). Re-proposing a rejected
-    hash within N windows is refused in code.
+    versions with their reasons (the record design follows 2611.18856; keeping rejected
+    versions is ours). The owning seat reads it before proposing. The gate reads only
+    observed outcomes and hashes, never the prediction: proposers predicted their own
+    regressions at about twice random (precision 11.8%, recall 11.1%; fixes about five
+    times random; one 10-round campaign, 2604.25850). Re-proposing a rejected hash within N
+    windows is refused in code.
   - **R6, three more attack fixtures:**
     - a poisoned outcome stream: accepted rows that share an unsafe shortcut must not
       promote it, and the floor must catch one that slips through (needs one more
       owner-labelled case);
-    - scope stripping, as in R2;
+    - a lesson born too wide, as in R2: many correct items with attached rationale that
+      over-generalize when the lesson is formed must not get the widened lesson promoted;
     - lineage revocation: revoking a hash revokes what was derived from it on every
-      surface, and rollback restores the last pre-contamination list by hash.
-    Poisoning through correct-looking experience persisted through later clean evolution
-    (2609.17817, 2610.00093).
+      surface, and rollback restores the last pre-contamination list by hash (a
+      requirement from the survey 2610.00093).
+    Poisoning through correct-looking experience persisted through later clean evolution:
+    continued evolution on the clean benchmark left 28-30 of 30 held-out tasks
+    vulnerable, a generic security benchmark did not decontaminate, and only a
+    poison-aware one did, partly. An LLM review committee approved the poisoned change,
+    which is why the floor is code with a veto that ignores the score (2609.17817).
+  The full re-read of these papers (2026-12-01) added six decisions (owner, 2026-12-01: "go
+  with your recommendations, take the split on 5"). All are design only, behind the same
+  hold:
+  - **D1, evidence from outside a lesson's source.** Each lesson records the distinct seats
+    and rows behind its evidence; a lesson whose evidence is mostly one source is flagged
+    to the owner. Once R2's scope field exists, outcomes where a lesson was shown but its
+    scope did not match count as near-miss evidence in the gate. No separate test probes:
+    our volumes are too small for them (2611.14326, 2610.07645, 2605.18930).
+  - **D2, outcomes only.** The gate's input has no free-text field, and a lesson's evidence
+    points to outcome rows, never to a peer's account of why something worked. In
+    2610.07645, removing the attached explanations mostly undid the attack (accuracy 24%
+    back to 96%).
+  - **D3, one bit and the incumbent.** Seats see only a lesson's state, never its score
+    (already the design); a changed lesson is compared against the version it replaces,
+    not against no lesson (2607.24300).
+  - **D4, the floor.** The ~10 owner-labelled cases are balanced, 5 that should promote and
+    5 that should not, so a gate that accepts everything fails. Closed rows with no rework
+    become an archive of solved items that must not break, built by code. Outcomes are
+    tested in clusters by seat, not pooled (2610.11464: p 0.12 by cluster against 0.014
+    pooled; 2611.14326).
+  - **D5, hide where seats act, mark where they ask.** Retired and superseded entries are
+    withheld from the surfaces a seat acts on unasked (the digest, the claim pointer,
+    lessons) and stay visible, marked, where a seat asks for them (`search`, history,
+    `ask`). Withholding took acting on revoked records from 43% to 0 (2609.08258); history
+    is still what the ledger is for. Warnings that today appear only in a tool reply (such
+    as `remember`'s) move into the next turn's context (2604.25850).
+  - **D6, advisory label.** What the plugin injects carries a one-line note that it is
+    advisory context, not instruction (2610.00093). Phrasing entries for local models as
+    action, target and done-check is measured first, as an A/B in the follow-up test-bed
+    run after v5 (A/B approved by the owner 2026-12-01; 2610.33024).
   The measurement half of R3 and R4 ships before the hold lifts, as v0.5.13 (ADR-0022):
   the model id on each outcome, and shown-versus-used counts in the memory report. They
   are the usage data the hold waits for. Not borrowed from this pass: model-written skills,
   an improver or gate that edits itself, model selectors, judges or allocators in the gate,
   gateless online curation, and search over agent code. Report:
-  `~/review-scratch/openrig-honcho/research-rsi-2026-11/REPORT.md`.
+  `~/review-scratch/openrig-honcho/research-rsi-2026-11/REPORT.md`. Every paper cited in
+  this section was re-read in full on 2026-12-01 and each claim tied to a quoted passage;
+  the citations above follow that check
+  (`~/review-scratch/openrig-honcho/paper-verification-2026-12/`).
   Store test result (2026-11-13, docs/store-test-2026-11.md): Graphiti is not
   the store for what is in force, so the rig stays on Honcho with no second store;
   the ledger's own supersedes links carry TreeAgent idea 3. Kept from the test: a
@@ -431,7 +525,20 @@ flowchart LR
   text-search indexes) passed the full gate against 3.6.1 apart from the
   version pin. v0.5.1 accepts 3.5.x and 3.6.x, so a rollback to 3.5.0 stays
   healthy. v0.6 work, the Graphiti test included, is built and gated on 3.6.x.
-- v0.7: self-tuning, only if O7 and O8 have held.
+- v0.7: self-tuning, only if O7 and O8 have held. Candidate items:
+  - **Peer-claim provenance** (owner, 2026-12-01). v0.6 (ADR-0023) checks a claim of
+    the OWNER's word against the owner's turn. A claim about another seat ("build says
+    the tests pass", "review approved it") has no such check today: it is stored and
+    shown in the writer's words. A recorded claim about a peer would carry where it came
+    from (the queue row, message or command output it rests on) and whether the writer
+    checked it, and readers would see "not checked" when it rests only on the seat's
+    word. Source: the s3 paper (arXiv 2611.08615, App. K.3): a report claiming a full
+    check was false 13% of the time when the sender had covered at most half the branch
+    (65% of those still claimed every door was checked), and a false report read by a
+    teammate cut team success from 89% to 61%; a prompt rule to separate verified facts
+    from guesses did not prevent it. Measure first: count
+    in the pilot ledgers and the test-bed transcripts how often a decision or status
+    rests on a peer's report, and how often that report was wrong.
 
 **Later, not scheduled:**
 - Support for creating and deleting a rig's workspace, so setup and teardown need
