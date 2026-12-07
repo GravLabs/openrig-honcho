@@ -26,6 +26,7 @@ import { fetchQueuePointerRow } from "../../plugin/src/daemon.ts";
 import {
   POINTER_BUDGET_MS,
   POINTER_BLOCK_HEADER,
+  endedMemory,
   pointerArm,
   pointerBlock,
   pointerItems,
@@ -34,6 +35,7 @@ import {
   sanitizeQuery,
   sanitizeVisible,
 } from "../../plugin/src/pointer.ts";
+import { LEDGER_PEER } from "../../plugin/src/ledger.ts";
 import { startFakeDaemon, type FakeDaemon } from "../support/fake-daemon.ts";
 import { startFakeHoncho, type FakeHoncho } from "../support/fake-honcho.ts";
 import { readShown } from "../../plugin/src/shown.ts";
@@ -1504,16 +1506,19 @@ describe("v0.5.5 pointer keeps ledger marks and classes", () => {
     superseded,
   });
 
-  test("a superseded decision carries the same marker search shows, and its real class", () => {
+  // S1a (ADR-0024 D5) FLIPS two v0.5.5 pins: the pointer no longer MARKS
+  // ended entries - it DROPS them (search still marks; the pointer does not
+  // offer). The drops are pinned in the v0.6.3 S1a describe below.
+  test("S1a: a superseded decision is dropped from the pointer (v0.5.5 marked it)", () => {
     const items = pointerItems(snap([{ id: "c1", content: dec, trust: "recorded" }], new Map([["d-11111111", "d-22222222"]])));
-    const b = pointerBlock("q", 1, items);
-    expect(b).toContain("(superseded by d-22222222) [recorded]");
-    expect(b).not.toContain("[derived]");
+    expect(items).toEqual([]);
+    expect(pointerBlock("q", 0, items)).toBe("");
   });
 
-  test("a retired decision is marked (retired)", () => {
+  test("S1a: a retired decision is dropped from the pointer (v0.5.5 marked it)", () => {
     const items = pointerItems(snap([{ id: "c1", content: dec, trust: "recorded" }], new Map([["d-11111111", "retired"]])));
-    expect(pointerBlock("q", 1, items)).toContain("(retired) [recorded]");
+    expect(items).toEqual([]);
+    expect(pointerBlock("q", 0, items)).toBe("");
   });
 
   test("v0.5.5: an unstamped approval on the ledger pair says owner not checked", () => {
@@ -1567,7 +1572,9 @@ describe("v0.5.5 pointer keeps ledger marks and classes", () => {
   });
 
   test("ledger text on a non-ledger pair stays derived (class by path, not text)", () => {
-    const items = pointerItems(snap([{ id: "c7", content: dec, trust: "derived" }], new Map([["d-11111111", "retired"]])));
+    // S1a: the map no longer ends this entry (a retired entry is dropped,
+    // never shown); the class-by-path point is pinned with a LIVE entry.
+    const items = pointerItems(snap([{ id: "c7", content: dec, trust: "derived" }], new Map()));
     const b = pointerBlock("q", 1, items);
     expect(b).toContain("[derived]");
     expect(b).not.toContain("[recorded]");
@@ -1580,4 +1587,149 @@ describe("v0.5.6 searchCall names what each harness can call", () => {
     expect(searchCall("radio band", "codex")).toBe('mcp__rig_memory__search {"query": "radio band"}');
     expect(pointerBlock("radio band", 1, [{ id: "c1", content: "x" }], "codex")).toContain("to see them, call mcp__rig_memory__search {");
   });
+});
+// v0.6.3 S1a
+// (first: grep -c "v0.6.3 S1a" that file; must be 0). Pins for ADR-0024
+// decision 1, first bullet: the claim pointer drops ended memories (retired,
+// superseded, used-with-closed-row, retire entries) before titles and before
+// the count; search is unchanged. The three flipped v0.5.5 pins are named at
+// their new sites above.
+
+describe("v0.6.3 S1a (ADR-0024 D5): the pointer drops ended memories", () => {
+  const decOld = "[decision d-aaaa0001 · scope mission] old decision about the query";
+  const decLive = "[decision d-aaaa0004 · scope mission] final decision about the query";
+  const ret = "[retire d-aaaa0001] replaced by the final decision";
+  const apprUsed = "[approval d-aaaa0005 · scope rig · ends qitem-20261110194213-c286d1fd69407185] release approved";
+  const QITEM = "qitem-20261110194213-c286d1fd69407185";
+  const snapOf = (
+    memories: { id: string; content: string; trust: "authoritative" | "recorded" | "derived" }[],
+    superseded?: Map<string, string>,
+  ) => ({ memories, messages: [] as { id: string; content: string }[], superseded });
+
+  test("endedMemory: retired, superseded and used marks end an entry; a retire act ends; a live entry does not", () => {
+    expect(endedMemory(decOld, new Map([["d-aaaa0001", "retired"]]))).toBe(true);
+    expect(endedMemory(decOld, new Map([["d-aaaa0001", "d-aaaa0004"]]))).toBe(true);
+    expect(endedMemory(apprUsed, new Map([["d-aaaa0005", `used:${QITEM}`]]))).toBe(true);
+    expect(endedMemory(ret, undefined)).toBe(true);
+    expect(endedMemory(decLive, new Map([["d-aaaa0001", "retired"]]))).toBe(false);
+    expect(endedMemory(decLive, undefined)).toBe(false);
+  });
+
+  test("(a)-(d): retired, superseded, used and retire entries are not titles and not counted", () => {
+    const items = pointerItems(
+      snapOf(
+        [
+          { id: "c1", content: decOld, trust: "recorded" },
+          { id: "c2", content: ret, trust: "recorded" },
+          { id: "c3", content: apprUsed, trust: "authoritative" },
+          { id: "c4", content: decLive, trust: "recorded" },
+        ],
+        new Map([
+          ["d-aaaa0001", "retired"],
+          ["d-aaaa0003", "d-aaaa0004"],
+          ["d-aaaa0005", `used:${QITEM}`],
+        ]),
+      ),
+    );
+    expect(items.length).toBe(1);
+    expect(String(items[0].content)).toContain("final decision");
+    // the caller counts AFTER the drop, exactly as recall.ts does
+    const b = pointerBlock("q", 1, items);
+    expect(b).toContain("memory: 1 item ");
+    expect(b).toContain("- c4:");
+    expect(b).not.toContain("- c1:");
+    expect(b).not.toContain("- c2:");
+    expect(b).not.toContain("- c3:");
+    expect(b).not.toContain("retired");
+  });
+
+  test("(f): all ended -> no items and the block is empty (lessons still ride, unchanged)", () => {
+    const items = pointerItems(snapOf([{ id: "c1", content: ret, trust: "recorded" }], new Map([["d-aaaa0001", "retired"]])));
+    expect(items).toEqual([]);
+    expect(pointerBlock("q", 0, items)).toBe("");
+  });
+});
+
+describe("v0.6.3 S1a e2e: the recall bin drops ended entries before the count", () => {
+  test("a retired decision and a retire entry are not counted or titled; the live ledger decision is", async () => {
+    const h = await mk({ qitemId: QID, sourceSession: "architect@ws", tags: [], summary: SUMMARY });
+    try {
+      const q = pointerQuery(SUMMARY);
+      const led = (content: string, hoursAgo: number): void => {
+        h.fake.addConclusion(WS, {
+          observer_id: "build",
+          observed_id: LEDGER_PEER,
+          content,
+          created_at: new Date(Date.now() - hoursAgo * 3_600_000).toISOString(),
+        });
+      };
+      led(`[decision d-aaaa0001 · scope mission] decision about ${q} retired long ago`, 3);
+      led("[retire d-aaaa0001] replaced by the final decision", 2);
+      led(`[decision d-aaaa0003 · scope mission] decision about ${q} replaced`, 3);
+      led(`[decision d-aaaa0004 · scope mission · supersedes d-aaaa0003] decision about ${q} final`, 3);
+      const env = h.env({ HONCHO_LEADER_PEER: "build", PATH: "/usr/bin:/bin" });
+      const r = await runRecall(env, daemonNudge("s1a-a"));
+      expect(r.code).toBe(0);
+      const out = JSON.parse(r.out) as { hookSpecificOutput?: { additionalContext?: string } };
+      const ctx = out.hookSpecificOutput?.additionalContext ?? "";
+      expect(ctx).toContain("memory: 1 item ");
+      expect(ctx).toContain("d-aaaa0004");
+      expect(ctx).not.toContain("retired long ago");
+      expect(ctx).not.toContain("replaced");
+      const ls = h.lines();
+      const l = ls[ls.length - 1] as Record<string, unknown> | undefined;
+      expect(l?.n_items).toBe(1);
+    } finally {
+      await h.cleanup();
+    }
+  }, 30000);
+
+  test("(e): the changed-files mark still lands on the right title after a dropped entry before it", async () => {
+    const cpSpec = "node:child_process";
+    const { spawnSync } = (await import(cpSpec)) as {
+      spawnSync: (cmd: string, a: string[], o: { cwd: string; encoding: string; env: Record<string, string> }) => { status: number; stderr: string };
+    };
+    const repo = makeTempDir("s1a-repo-");
+    const g = (args: string[], date?: string): void => {
+      const r = spawnSync("git", args, { cwd: repo, encoding: "utf8", env: { PATH: "/usr/bin:/bin", GIT_AUTHOR_DATE: date ?? "", GIT_COMMITTER_DATE: date ?? "" } });
+      if (r.status !== 0) throw new Error(r.stderr);
+    };
+    g(["init", "-q"]);
+    g(["config", "user.email", "t@example.invalid"]);
+    g(["config", "user.name", "t"]);
+    g(["config", "commit.gpgsign", "false"]);
+    mkdirSync(join(repo, "notes"), { recursive: true });
+    writeFileSync(join(repo, "notes", "s1a-mark.md"), "1\n");
+    g(["add", "."]);
+    g(["commit", "-qm", "one"], new Date(Date.now() - 3_600_000).toISOString());
+    const h = await mk({ qitemId: QID, sourceSession: "architect@ws", tags: [], summary: SUMMARY });
+    try {
+      const q = pointerQuery(SUMMARY);
+      // the retire act is NEWER, so it sorts first whatever order the fake
+      // returns: after the drop, the marked conclusion's index shifts 1 -> 0.
+      // Keyed on the UNFILTERED list the mark would land on nothing, and
+      // this test would be red - the alignment pin.
+      h.fake.addConclusion(WS, {
+        observer_id: "build",
+        observed_id: "build",
+        content: "[retire d-aaaa0001] ended before the mark",
+        created_at: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+      });
+      h.fake.addConclusion(WS, {
+        observer_id: "build",
+        observed_id: "build",
+        content: `conclusion about ${q} in notes/s1a-mark.md`,
+        created_at: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+      });
+      const env = h.env({ PATH: "/usr/bin:/bin" });
+      const withCwd = await runRecall(env, { ...daemonNudge("s1a-e"), cwd: repo });
+      expect(withCwd.code).toBe(0);
+      const out = JSON.parse(withCwd.out) as { hookSpecificOutput: { additionalContext: string } };
+      expect(out.hookSpecificOutput.additionalContext).toContain("(1 file it names changed since)");
+      expect(out.hookSpecificOutput.additionalContext).toContain("memory: 1 item ");
+      expect(out.hookSpecificOutput.additionalContext).not.toContain("ended before the mark");
+    } finally {
+      await h.cleanup();
+    }
+  }, 30000);
 });

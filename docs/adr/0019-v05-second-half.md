@@ -8,7 +8,7 @@ owner's "proceed with 0.6 whenever ready" (2026-11-12).
 - v0.5.0 shipped the outcome log and the claim-time pointer (ADR-0017). The rest of
   v0.5 was never built: local checkpoints, trust classes, lessons in seat lore, and
   lessons shown before risky actions (STRATEGY, "After v0.3").
-- The store test (docs/store-test-2026-11.md) settled the store: Honcho, with the
+- The store test (docs/research/store-test-2026-11.md) settled the store: Honcho, with the
   ledger as the source of truth for what is in force. It also found that most ledger
   entries are status reports ("main is at X", "waiting for the owner's word") that go
   stale without anyone retiring them, and that a model reading a new entry against old
@@ -51,7 +51,7 @@ owner's "proceed with 0.6 whenever ready" (2026-11-12).
    First an evaluation script runs on the 9 hand-checked cases and the 6 retirements
    from the store test. It ships only if it catches at least 7 of the 9 with at most
    2 false proposals, and costs less than Graphiti's 61 s of model time per entry.
-   **Result (2026-11-13, docs/stale-proposals-eval-2026-11.md):** with the full labels
+   **Result (2026-11-13, docs/research/stale-proposals-eval-2026-11.md):** with the full labels
    (14 stale, 8 durable) and Graphiti's 8/14 with 1/8 false as the bar, one call per
    entry over-flags standing rules (6/8); a rule-or-state class per entry first, then
    one call over state entries only, catches 11/14 with 2/8 flagged (1 a plain mistake on

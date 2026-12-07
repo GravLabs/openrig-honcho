@@ -34,6 +34,7 @@ import { searchSnapshot } from "../src/mcp.ts";
 import { qitemIdFromNudge } from "../src/nudge.ts";
 import {
   POINTER_BUDGET_MS,
+  endedMemory,
   pointerArm,
   pointerBlock,
   pointerItems,
@@ -193,7 +194,14 @@ async function pointerSearchExit(
       logP({ ...(snap.wallHit ? { error_class: "timeout" } : {}) });
       process.exit(0);
     }
-    const count = snap.memories.length + snap.messages.length;
+    // v0.6.3 S1a (ADR-0024 D5): the pointer is a surface seats ACT on - ended
+    // memories (retired, superseded, used-with-closed-row through the
+    // snapshot's superseded map, and retire entries) are dropped BEFORE the
+    // count, BEFORE titles, and before the changed-files marks are keyed:
+    // the marks ride the FILTERED memory index, which is the index
+    // pointerItems sees. search is NOT changed - it is where seats ask.
+    const memories = snap.memories.filter((m) => !endedMemory(String(m.content ?? ""), snap.superseded));
+    const count = memories.length + snap.messages.length;
     // V2 (ADR-0019 d2): the title class comes from the array the item came
     // from - conclusions are model products, messages verbatim seat words.
     // v0.5.5: keep the snapshot's per-memory class and ledger marks.
@@ -203,12 +211,14 @@ async function pointerSearchExit(
     if (POINTER_BUDGET_MS - (Date.now() - tN) >= MARK_MIN_LEFT_MS) {
       const marks = changedSince(
         seatCwd,
-        snap.memories.map((m, i) => ({ id: String(i), text: String(m.content ?? ""), at: String(m.created_at ?? "") })),
+        // S1a: the FILTERED list - the map keys are the indices pointerItems
+        // will see, so a dropped entry can never hand its mark to another.
+        memories.map((m, i) => ({ id: String(i), text: String(m.content ?? ""), at: String(m.created_at ?? "") })),
         Date.now(),
       );
       for (const [k, v] of marks) changed.set(Number(k), v);
     }
-    const items = pointerItems(snap, changed);
+    const items = pointerItems({ ...snap, memories }, changed);
     const text = pointerBlock(pQuery, count, items, harness);
     // V5: the lesson lines ride beside the block (or alone when the block
     // is empty - the DECISION in the header). With no lessons the bytes and

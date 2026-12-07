@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.6.3 (2026-12-07)
+
+Retired stays retired where seats act (ADR-0024, first part), and a documentation pass.
+
+- **The claim pointer drops ended entries.** When a seat picks up queue work, the pointer no
+  longer offers a decision or approval that was retired, superseded, or used (its queue row
+  closed), and no longer counts retire entries in its "memory: N items" total. Before, it showed
+  them with a mark, and a seat could act on them. `search` still finds them, marked: that is
+  where a seat asks.
+- **Documentation.** A new README (highlights, quick start, configuration, limits), SECURITY.md,
+  CONTRIBUTING.md, an index of the docs and one of the decision records. Research studies moved
+  to `docs/research/`. The user guide's install tag, tested Honcho versions (3.5 through 3.8) and
+  limits are current.
+
 ## v0.6.2 (2026-12-07)
 
 Honcho 3.8 support, and the stale check no longer loses entries when its model is unreachable.

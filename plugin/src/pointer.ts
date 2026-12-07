@@ -136,20 +136,36 @@ export interface PointerItem {
   mark?: string;
 }
 
+/** v0.6.3 S1a (ADR-0024 decision 1, D5): a memory the pointer must NOT
+ * offer - it already ENDED. Ended = the ledger's own mark says so through
+ * the snapshot's superseded map (" (retired)", " (superseded by d-...)",
+ * " (used: <qitem> closed)"), or the entry is a retire act on another
+ * entry. search keeps showing these, marked (that is where seats ask); the
+ * pointer is a surface seats ACT on, so it drops them before titles and
+ * before the count. One definition, used by the caller (recall.ts) for the
+ * count and the changed-mark indices, and defensively here. */
+export function endedMemory(content: string, superseded: Map<string, string> | undefined): boolean {
+  return supersedeMarker(content, superseded) !== "" || parseEntry(content).kind === "retire";
+}
+
 /**
  * v0.5.5: the pointer's items from the shared search snapshot, keeping what
- * the snapshot already knew - each memory's class and the ledger's
- * retired/superseded marks - so a pointer title says what search would.
- * Conclusions first, then messages (today's order).
+ * the snapshot already knew - each memory's class and the ledger's marks -
+ * so a pointer title says what search would. v0.6.3 S1a (D5): ENDED memories
+ * are dropped here (the caller filters too, so its changed-mark indices and
+ * its count match this list). Conclusions first, then messages (today's
+ * order).
  */
 export function pointerItems(snap: {
   memories: { id?: unknown; content?: unknown; trust: TrustClass }[];
   messages: { id?: unknown; content?: unknown }[];
   superseded: Map<string, string> | undefined;
-}, /** v0.5.9: memory index -> named files changed since (changed.ts); absent = no marks. */
+}, /** v0.5.9: memory index -> named files changed since (changed.ts); absent = no marks. KEYED BY THE INDEX IN THE FILTERED memories LIST. */
 changed?: ReadonlyMap<number, number>): PointerItem[] {
   return [
-    ...snap.memories.map((m, i) => {
+    ...snap.memories
+      .filter((m) => !endedMemory(String(m.content ?? ""), snap.superseded))
+      .map((m, i) => {
       const c = String(m.content ?? "");
       const n = changed?.get(i);
       const mark =
@@ -164,8 +180,10 @@ changed?: ReadonlyMap<number, number>): PointerItem[] {
 
 /**
  * The pointer block, or "" for "show nothing". `count` is the TOTAL the
- * snapshot returned (memories + messages) - what the shown call would
- * hand back. Line 1: the count and the exact call. Lines 2-3: top two
+ * caller counted (memories + messages) - v0.6.3 S1a (D5): the caller
+ * counts AFTER dropping ended memories, so the count line, the titles and
+ * the shown search agree on what the pointer stands behind. Line 1: the
+ * count and the exact call. Lines 2-3: top two
  * one-line titles with ids (conclusions first: they are the distilled
  * memory). Titles redacted (X1). Whole block hard-capped under 400 chars
  * INCLUDING the O4 L2 header line: if the cap cannot hold the two title
@@ -204,7 +222,9 @@ export function pointerBlock(query: string, count: number, items: PointerItem[],
   const titles: string[] = [];
   for (const it of items) {
     // v0.5.5: a "[retire d-...]" entry is an act on another entry, not a
-    // memory - never a title (it still counts in the total, as in search).
+    // memory - never a title. v0.6.3 S1a (D5): it is now DROPPED before the
+    // count by endedMemory (caller and pointerItems); this skip stays as the
+    // defensive second gate for hand-built item lists.
     if (parseEntry(String(it.content ?? "")).kind === "retire") continue;
     let t = oneLine(it.content); // first line, X1 redact + invisible strip + x3 quote
     if (t === "") continue;

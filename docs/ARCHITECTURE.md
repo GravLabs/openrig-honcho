@@ -132,7 +132,7 @@ flowchart LR
 The ideas come from ACE (itemized playbooks), ReasoningBank (learning from
 failures), the Darwin Gödel Machine (evaluate before keeping) and Caura (outcome
 rules), redesigned for this project and not copied. See
-[MEMORY-LANDSCAPE.md](MEMORY-LANDSCAPE.md).
+[MEMORY-LANDSCAPE.md](research/MEMORY-LANDSCAPE.md).
 
 ## Roadmap
 

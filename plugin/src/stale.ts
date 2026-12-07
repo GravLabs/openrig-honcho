@@ -2,7 +2,7 @@
 // stale-check.ts, NEVER a hook) asks a local OpenAI-compatible model whether
 // a new ledger entry makes an earlier in-force entry stale. The measured
 // method is the architect's store-test evaluation
-// (docs/stale-proposals-eval-2026-11.md): a rule-or-state CLASS per entry
+// (docs/research/stale-proposals-eval-2026-11.md): a rule-or-state CLASS per entry
 // first, then one call per entry over STATE entries only. The two prompts
 // below are ported VERBATIM from the evaluated script (stale_eval.py with
 // CLASSIFY=1) - they are the measured ones; do not redesign them here.

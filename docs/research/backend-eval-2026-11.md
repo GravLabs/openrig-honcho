@@ -6,7 +6,7 @@ they come in; the verdict comes last. Scratch data only; never the `honcho-openr
 ## The question
 
 Is Honcho the right store for everything the plugin keeps, and how expensive would it be to leave it?
-The 2026-11 store test (docs/store-test-2026-11.md) answered only a narrow part: a graph layer (Graphiti)
+The 2026-11 store test (docs/research/store-test-2026-11.md) answered only a narrow part: a graph layer (Graphiti)
 should not decide what is in force. This evaluation covers the whole backend.
 
 ## What the plugin asks of a backend today

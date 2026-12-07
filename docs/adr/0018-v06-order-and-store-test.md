@@ -71,7 +71,7 @@ second store. Explicit supersessions and retirements stay deterministic in
 synthetic chains but missed most real retirements, at about 61 s of shared model time
 per record. It did notice stale status facts the ledger never retired (about 7 of 9 on
 a hand check, 2 wrong), so a confirmed staleness proposal is a measured next step, and
-it does not need Graphiti. Numbers and survey: docs/store-test-2026-11.md. Next is
+it does not need Graphiti. Numbers and survey: docs/research/store-test-2026-11.md. Next is
 decision 3 on Honcho, with ledger hygiene (decisions apart from status reports).
 
 ## Not doing

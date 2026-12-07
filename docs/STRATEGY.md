@@ -11,7 +11,7 @@ on, see [EVALUATION.md](EVALUATION.md).
 **A shared memory layer for agent teams that allows recursive self-improvement.**
 Owner-approved 2026-11-05. The team acts, outcomes are recorded from outside the
 agent, lessons are proposed, a gate checks that they help, and only then do they
-reach the team. See [MEMORY-LANDSCAPE.md](MEMORY-LANDSCAPE.md) for the analysis
+reach the team. See [MEMORY-LANDSCAPE.md](research/MEMORY-LANDSCAPE.md) for the analysis
 behind this and the releases that follow v0.3.
 
 The loop may change lessons and tuning. It may never change the hard limits,

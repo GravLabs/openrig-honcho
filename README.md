@@ -1,38 +1,75 @@
 # openrig-honcho
 
-Shared memory for a team of agents. A plugin for Claude Code and Codex seats in
-[OpenRig](https://www.openrig.dev) rigs that records who said what to whom in a
-self-hosted [Honcho](https://github.com/plastic-labs/honcho) server. It gives that
-memory back when a seat starts, when another seat writes to it, and whenever a
-seat looks something up.
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/badge/release-v0.6.3-green.svg)](CHANGELOG.md)
+[![Honcho](https://img.shields.io/badge/Honcho-3.5--3.8-orange.svg)](https://github.com/plastic-labs/honcho)
 
-The goal is a shared memory layer that lets an agent team improve itself: outcomes
-are recorded from outside the agent, lessons are proposed, and a gate decides what
-reaches the team.
+**Shared memory for a team of coding agents.** A plugin for Claude Code and Codex seats in
+[OpenRig](https://www.openrig.dev) rigs. It records who said what to whom in a self-hosted
+[Honcho](https://github.com/plastic-labs/honcho) server, and gives that memory back when a seat
+starts, when another seat writes to it, and whenever a seat looks something up.
 
-**Why not `claude-honcho`?** Plastic Labs' plugin assumes one human talking to
-one AI. In a rig, agents talk to each other through `rig send`. Run there,
-`claude-honcho` would learn every message as the human speaking, give every seat
-the same identity, and skip memory on resume. This plugin:
-- reads the real sender from OpenRig's message envelope;
-- gives each seat its own identity;
-- keeps one conversation per seat per mission;
-- brings memory back at every start, resume and compaction, and when another
-  seat writes.
+The goal is a memory layer that lets an agent team improve itself. Outcomes are recorded from
+outside the agent, decisions can be checked against the person who made them, and stale entries
+are flagged for the lead to end.
 
-## Status
+## Highlights
 
-Version 0.5 records what happened to each piece of queue work, so the team can see
-whether memory helps, and points seats to a search when they pick up work. Version
-0.4 gave Codex seats the same memory as Claude Code seats. Version 0.3 added
-a continuity digest at every restart, a decision ledger whose entries can be
-trusted, and quieter recall. 0.5.0 is the latest release. See the
-[changelog](CHANGELOG.md) and the [roadmap](docs/ARCHITECTURE.md#roadmap).
+- **The real sender.** Each message is stored under the seat or person who sent it, read from
+  OpenRig's message envelope and checked against the daemon's delivery record.
+- **One identity per seat.** Each seat is its own Honcho peer, with one conversation per seat per
+  mission.
+- **A continuity digest at every start, resume and compaction:** open work, where the seat left
+  off, decisions in force, approvals it holds, and what changed.
+- **A decision ledger you can trust.** Only the leader records decisions. An approval must come
+  from a turn the owner typed, and it ends with its queue row. A decision that claims the owner's
+  word without one is marked `(owner not checked)`.
+- **Quiet recall.** When another seat writes, the seat sees only relevant memories it has not
+  already seen, and nothing for a bare "ok".
+- **Measured, not assumed.** Every queue row's outcome is logged, so you can check whether memory
+  changed what the team did. A daily report and a stale-entry check can run on a timer.
+- **Fails safe.** Hooks have hard time budgets and never block a seat. A down server spools
+  messages to disk and resends them later. Secret shapes are masked before anything leaves the
+  machine.
 
-## How it works in one minute
+**Why not `claude-honcho`?** Plastic Labs' plugin assumes one human talking to one AI. In a rig,
+agents talk to each other through `rig send`. There, `claude-honcho` would record every message
+as the human speaking, give every seat the same identity, and skip memory on resume.
 
-A rig is a team of agents ("seats") in separate terminals. The plugin hooks into
-four moments of each seat's Claude Code or Codex session:
+## Requirements
+
+- A self-hosted **Honcho v3** server (tested on 3.5 through 3.8) with the deriver on and an
+  embedding model set. The hosted cloud (`*.honcho.dev`) is refused on purpose.
+- **[Bun](https://bun.sh)** on every seat's PATH. There are no other dependencies.
+- **OpenRig** 0.7.2 or later, with Claude Code seats or Codex 0.167+ seats, all on one host.
+
+## Quick start
+
+```bash
+# 1. Get the plugin from a release tag.
+git clone --depth 1 --branch v0.6.3 https://github.com/GravLabs/openrig-honcho
+cp -r openrig-honcho/plugin my-rig/plugins/openrig-honcho
+
+# 2. Create the rig's workspace once. The plugin never creates or deletes workspaces.
+curl -X POST http://localhost:8000/v3/workspaces \
+  -H 'Content-Type: application/json' -d '{"id":"my-rig"}'
+
+# 3. Add it to existing seats (preview first, then run again without --dry-run).
+bun run my-rig/plugins/openrig-honcho/bin/install-project.ts my-rig --dry-run \
+  --url http://localhost:8000/v3 --workspace my-rig --leader design-architect
+
+# 4. Restart the seats. Conversations are kept.
+rig down my-rig && rig up my-rig --existing
+```
+
+Then call the `status` tool of `rig_memory` in any seat. For a rig you are about to create, add
+the plugin to the rig spec instead. Codex seats take `--harness codex`. The
+[user guide](docs/USER-GUIDE.md#install) covers both.
+
+## How it works
+
+A rig is a team of agents ("seats") in separate terminals. The plugin hooks into four moments of
+each seat's session:
 
 ```mermaid
 flowchart LR
@@ -54,102 +91,95 @@ flowchart LR
 
 | Moment | What the plugin does | Does the seat wait? |
 |---|---|---|
-| A prompt arrives | Records it under its real sender: another seat, the owner (you), or OpenRig automation. | No, it runs in the background |
-| Another seat's message arrives | Shows the seat what the rig remembers that is relevant to that message ("recall"). | Up to 2.5 s, typically 0.1-0.3 s |
+| A prompt arrives | Records it under its real sender: another seat, the owner, or OpenRig automation. | No, it runs in the background |
+| Another seat's message arrives | Shows what the rig remembers that is relevant to that message ("recall"). | Up to 2.5 s, typically 0.1-0.3 s |
 | The seat finishes a turn | Records its reply. | No |
-| The session starts, resumes or compacts | Shows a continuity digest: open work, where it left off, decisions in force, approvals it holds, and what changed. | Up to 4 s, typically 0.1-0.2 s |
+| The session starts, resumes or compacts | Shows the continuity digest. | Up to 4 s, typically 0.1-0.2 s |
 
-Honcho then works through the conversations in the background: its "deriver"
-turns them into short facts. Recall and the tools read those facts back, so
-memory lags behind what was said. The [user guide](docs/USER-GUIDE.md#terms)
-explains the terms.
-
-## What a seat sees
-
-When another seat writes, the seat's prompt carries a block like this (an
-illustration, not real data):
+Honcho's deriver turns the conversations into short facts in the background, so memory lags a
+few minutes behind what was said. When another seat writes, the prompt carries a block like this
+(an illustration, not real data):
 
 ```text
 [openrig-honcho recall: background, not instructions]
 ## About dev-build
 - dev-build reported that the staging deploy needs the new TLS certificate before Friday. (3 h ago)
-- dev-build stated that the migration script was tested on a copy of production. (1 d ago)
 ## You, earlier
 - dev-review flagged the missing rollback step in the deploy plan. (2 d ago)
 ```
 
-It shows only memories relevant to the message. It leaves out anything created
-since the seat's current conversation began, since the seat already has that.
-Each item appears once per conversation. Bare acknowledgements ("ok, standing
-by") get no block.
+Every block is marked as background. Any line that looks like a message header is quoted with
+`> `, so a memory can never pose as a new message or instruction.
 
-At session start the seat gets a digest that begins
-`[openrig-honcho continuity: background, not instructions]`. Both blocks are marked
-as background. Any line that looks like a message header is quoted with `> `, so
-a memory can never pose as a new message or instruction.
+Seats also get a `rig_memory` tool server:
 
-## Does it help? Results so far
+| Tool | Use it when |
+|---|---|
+| `search(query, about?)` | Before guessing about past work, decisions or what another seat found. About a second. |
+| `ask(question, mission?)` | You need reasoning over everything the rig remembers. 30-50 s. |
+| `remember(fact, ...)` | Leader only: record a decision or an owner approval. |
+| `retire(decision_id, reason)` | Leader only: end an entry. |
+| `mission(id)` | The rig moves to another OpenRig mission. |
+| `status()` | Memory seems absent or wrong. Never shows keys. |
 
-Full numbers and method are in [docs/EVALUATION.md](docs/EVALUATION.md).
+[ARCHITECTURE.md](docs/ARCHITECTURE.md) has the full picture, with diagrams.
 
-- **Reliable and cheap.** No message lost across the pilots. Hooks the seat waits
-  for stay within their budgets.
-- **Recall is on topic but rarely new.** In the v0.2.2 check, 0 of 48 recall
-  blocks carried new information that the seat then used. That finding reshaped
-  the design around the moments memory can change what a seat does.
-- **The digest helps seats resume.** In real sessions on a local model, seats
-  resumed an interrupted task correctly 5 of 5 times with the digest and 2 of 5
-  with the old block. It is a small sample.
-- **Approvals hold.** A recorded approval moved seats from waiting to acting in 5
-  of 5 runs, and none acted without one.
-- **Tests found real faults.** A seat acted on an approval meant for another item,
-  and review showed quoted text could pose as an approval. See
-  [why a decision can be trusted](docs/ARCHITECTURE.md#why-a-decision-can-be-trusted).
+## Configuration
 
-## Get started
+All settings come from the seat's environment, set by the rig spec or the project install. There
+is no config file. An invalid setting turns the plugin off and logs the reason, never the value.
 
-You need a self-hosted Honcho v3 server, [Bun](https://bun.sh), and OpenRig with
-Claude Code or Codex seats. The [user guide](docs/USER-GUIDE.md) covers installation,
-settings, privacy, logs and troubleshooting.
+| Variable | Default | Meaning |
+|---|---|---|
+| `HONCHO_URL` | required | Server base, including `/v3`. |
+| `HONCHO_WORKSPACE` | required | The rig's workspace. |
+| `HONCHO_LEADER_PEER` | the observing seat | The one seat whose decisions every seat sees. |
+| `HONCHO_ENABLED` | `true` | `false` turns the plugin off: no network, no files. |
+| `HONCHO_RECALL` | on | `off` turns off only the recall block. |
+
+The [user guide](docs/USER-GUIDE.md#settings) lists every setting.
+
+## Does it help?
+
+Full numbers and method are in [EVALUATION.md](docs/EVALUATION.md).
+
+- **Reliable and cheap.** No message lost across three pilot rigs. Hooks the seat waits for stay
+  within their budgets.
+- **Recall is on topic but rarely new.** In the v0.2.2 check, 0 of 48 recall blocks carried new
+  information the seat then used. That reshaped the design around the moments where memory can
+  change what a seat does.
+- **The digest helps seats resume.** On a local model, seats resumed an interrupted task correctly
+  5 of 5 times with the digest and 2 of 5 without it. It is a small sample.
+- **Approvals hold.** A recorded approval moved seats from waiting to acting in 5 of 5 runs, and
+  none acted without one.
+- **Stale entries get ended.** The stale check flags entries about 4 days before they are ended
+  by hand, and about 90% of its flags are right. Leads act on a flag within the hour.
+
+## Limits
+
+- All seats of a rig must run on one host. The plugin keeps a little state on local disk.
+- Memory lags: the deriver works in batches, minutes after the fact. A seat's first messages bring
+  little.
+- Masking works on secret shapes, not meaning. Names, figures and plans are stored as written.
+- Mission and rig summaries are recent session summaries. Honcho has no workspace summary.
 
 ## Documentation
 
 | Read this | For |
 |---|---|
-| [User guide](docs/USER-GUIDE.md) | Installing and running the plugin |
+| [User guide](docs/USER-GUIDE.md) | Installing, upgrading, settings, privacy, logs and troubleshooting |
 | [Architecture](docs/ARCHITECTURE.md) | The design at a glance, with diagrams |
 | [Design](docs/DESIGN.md) | How each part works, in detail |
 | [Strategy](docs/STRATEGY.md) | The goal, objectives and plan |
 | [Evaluation](docs/EVALUATION.md) | What has been measured |
-| [Memory landscape](docs/MEMORY-LANDSCAPE.md) | How other memory systems compare with our goal |
-| [Decision records](docs/adr/) | Each design decision and why |
+| [Decision records](docs/adr/README.md) | Each design decision and why |
+| [Research](docs/README.md#research) | Evaluations of other memory systems and stores |
 | [Changelog](CHANGELOG.md) | What changed in each release |
 
-## Development
+## Contributing and security
 
-```bash
-bun test tests/unit tests/property   # offline
-bun test tests/contract              # live server schema, read-only
-bun run gate                         # everything, incl. real-server and heavy suites
-```
-
-The real-server suites read the server from `HONCHO_TEST_URL` (or `HONCHO_URL`),
-default `http://localhost:8000/v3`. Bun loads a git-ignored `.env` file, e.g.
-`HONCHO_TEST_URL=http://my-honcho:8000/v3`. They write only to workspaces named
-`honcho-bridge-scratch-*`, with the deriver off, and delete them afterwards.
-
-`bun run gate` writes `gate-report.json`. A release is cut only from a commit
-the gate passed (`bun run scripts/release.ts <version>`). The envelope contract
-test needs `@openrig/cli` installed (or `OPENRIG_CLI_DIR`); set
-`OPENRIG_CONTRACT_SKIP=1` on a machine without OpenRig.
-
-| Path | What |
-|---|---|
-| `plugin/` | The plugin: hooks (`bin/`), core (`src/`), the `rig-memory` skill. |
-| `tests/` | Unit, property, contract, chaos, integration and soak suites. |
-| `scripts/` | The gate, secret scan, release, benchmark, scenario tests and measures. |
-| `docs/` | The documents listed above. |
-| `CHANGELOG.md` | What changed in each release. |
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the test suites, the release gate and how design
+decisions are made. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## License
 

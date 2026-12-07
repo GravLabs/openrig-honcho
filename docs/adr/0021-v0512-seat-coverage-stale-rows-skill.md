@@ -93,7 +93,7 @@ under the v0.6 hold.
 
 6. **The installer turns Claude Code's own auto-memory off in every folder it installs in**
    (owner 2026-11-26, "Every rig seat", after the T21 run; numbers in
-   `docs/tool-choice-eval-2026-11.md`).
+   `docs/research/tool-choice-eval-2026-11.md`).
    - **Why:** told an owner rule, the lead wrote Claude Code's private auto-memory files instead
      of calling `remember`. The lead recorded it in 1 of 3 sessions with the skill and 0 of 3
      without. With auto-memory off it recorded it 6 of 6, and the chit-chat control stayed clean.
