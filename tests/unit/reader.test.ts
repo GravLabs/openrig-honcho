@@ -199,6 +199,53 @@ describe("buildInjection (T7b)", () => {
     }
   });
 
+  test("R32 F-S2-A: the continuity digest withholds stale decisions AND approvals - from the text and from shownIds", async () => {
+    // digest=true is the production default (loadConfig), so this is the
+    // CONTINUITY path the R32 probe hit - not the legacy renderInjection.
+    const { fake, config, client, mkDeps } = await mk({ leaderPeer: "lead", digest: true });
+    try {
+      await client.createSession("lead--general--1", { peers: {} });
+      const lead = (content: string): void => {
+        fake.addConclusion(WS, {
+          content,
+          observer_id: "lead",
+          observed_id: LEDGER_PEER,
+          session_id: "lead--general--1",
+        });
+      };
+      lead("[decision d-aaaaaaaa · scope mission] SOURCE-ENDED");
+      lead("[retire d-aaaaaaaa] policy moved on"); // the source ends
+      lead("[decision d-bbbbbbbb · scope mission] STALE-DEC built on the source (based on: d-aaaaaaaa)");
+      lead("[approval d-cccccccc · scope mission] STALE-APPRO built on the source (based on: d-aaaaaaaa)");
+      lead("[decision d-eeeeeeee · scope mission] FRESH-SRC stays in force");
+      lead("[decision d-dddddddd · scope mission] FRESH-DEC built on the fresh source (based on: d-eeeeeeee)");
+      const clock = { value: Date.now() };
+      let shown: string[] | undefined;
+      const out = await buildInjection(
+        { source: "startup", claudeSessionId: "c1" },
+        config,
+        { ...mkDeps(clock), stats: (s) => { shown = s.shown; } },
+      );
+      // the stale decision and the stale approval are withheld (D5: seats
+      // ACT on the digest) - text and ids both
+      expect(out).not.toContain("STALE-DEC");
+      expect(out).not.toContain("STALE-APPRO");
+      expect(out).not.toContain("d-bbbbbbbb");
+      expect(out).not.toContain("d-cccccccc");
+      // the in-force citing entry is still shown; the ended source stays hidden
+      expect(out).toContain("FRESH-DEC");
+      expect(out).toContain("d-dddddddd");
+      expect(out).not.toContain("SOURCE-ENDED");
+      // and shownIds never counted a stale entry (the Stop used-scan reads
+      // those; a stale one would charge it as used)
+      expect(shown ?? []).not.toContain("decision:d-bbbbbbbb");
+      expect(shown ?? []).not.toContain("approval:d-cccccccc");
+      expect(shown ?? []).toContain("decision:d-dddddddd");
+    } finally {
+      await fake.stop();
+    }
+  });
+
   test("rig digest: leader gets it, non-leader does not", async () => {
     const lead = await mk({ leaderPeer: SELF }); // this seat IS the leader
     try {

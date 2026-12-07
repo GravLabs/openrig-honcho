@@ -35,6 +35,9 @@ are kept as written at the time; later decisions may supersede their recommendat
 |---|---|
 | [Memory landscape](research/MEMORY-LANDSCAPE.md) | How other memory systems compare with our goal |
 | [Backend evaluation](research/backend-eval-2026-11.md) | Is Honcho the right store, against graph and other approaches? |
+| [Hindsight evaluation](research/hindsight-eval-2026-12.md) | Would Hindsight serve team memory better than Honcho? (no: borrow two ideas) |
+| [OpenViking evaluation](research/openviking-eval-2026-12.md) | Would OpenViking serve team memory better than Honcho? (no: it drops most team records at write time; borrow three ideas) |
+| [agentmemory evaluation](research/agentmemory-eval-2026-12.md) | Would agentmemory serve team memory better than Honcho? (no: same score, weaker who-said-what; borrow three ideas) |
 | [Store test](research/store-test-2026-11.md) | Does Graphiti as a second layer earn its place? |
 | [Stale-proposal evaluation](research/stale-proposals-eval-2026-11.md) | Can a model propose which entries have gone stale? |
 | [Tool-choice evaluation](research/tool-choice-eval-2026-11.md) | Does a model reach for the right `rig_memory` tool at the right moment? |

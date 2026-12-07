@@ -370,3 +370,26 @@ describe("renderInjection (T7a)", () => {
     expect(g).not.toContain("G6");
   });
 });
+
+// v0.6.4 S2 (ADR-0024 D7 + D5): the digest is a surface seats act on - a
+// decision whose based_on source has ended (the reader's `stale` mark) is
+// WITHHELD from "Decisions from the leader"; ask and search show it marked.
+describe("v0.6.4 S2 (ADR-0024 D7 based_on)", () => {
+  test("(e) the digest withholds the stale decision", () => {
+    const out = renderInjection(
+      base({
+        decisions: [{ content: "ZCITE", at: ago(MIN), stale: "may be stale: built on d-aaaaaaaa (retired)" }],
+        source: "startup",
+        isLeader: true,
+      }),
+    );
+    expect(out).not.toContain("ZCITE");
+  });
+
+  test("(f) the source still in force: the decision shows as before", () => {
+    const out = renderInjection(
+      base({ decisions: [{ content: "ZCITE", at: ago(MIN) }], source: "startup", isLeader: true }),
+    );
+    expect(out).toContain("ZCITE");
+  });
+});

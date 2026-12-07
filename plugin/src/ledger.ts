@@ -38,7 +38,7 @@ export type LedgerKind = "decision" | "approval" | "status";
 /** An entry as parsed/stored; retire entries carry their target, nothing else. */
 export type ParsedEntry =
   | { kind: "plain"; fact: string }
-  | { kind: LedgerKind; id: string; scope: string; supersedes?: string; owner?: string; ends?: string; fact: string; reason?: string; said?: string }
+  | { kind: LedgerKind; id: string; scope: string; supersedes?: string; owner?: string; ends?: string; fact: string; reason?: string; said?: string; basedOn?: string[] }
   | { kind: "retire"; target: string };
 
 /** A ledger entry with its derived storage context (mission, time). */
@@ -56,6 +56,12 @@ export type LedgerEntry = {
   /** v0.6 (ADR-0023 A): the owner's own words kept beside a stamped entry,
    * stored as the trailing " (owner said: <words>)" body segment. */
   said?: string;
+  /** v0.6.4 S2 (ADR-0024 D7): the entries this one is built on, stored as
+   * the body suffix " (based on: d-x, d-y)" - never a header segment (the
+   * header grammar is strict; a new segment would make a v0.6.2/v0.6.3
+   * reader drop the whole entry during a mixed rollout, while a body
+   * suffix just reads as text to an old reader). */
+  basedOn?: string[];
   /** the mission parsed from the session the conclusion lives in ("unknown" if untagged) */
   mission: string;
   fact: string;
@@ -104,10 +110,13 @@ export const derivedId = (conclusionId: string): string => `d-${sha8(conclusionI
 const HEADER_RE =
   /^\[(decision|approval|status|retire) (d-[0-9a-f]{8})(?: · scope ([^\s·\]]+))?(?: · supersedes (d-[0-9a-f]{8}))?(?: · owner ([0-9a-f]{8}))?(?: · ends (qitem-\d{14}-[0-9a-f]+))?\][ \t]*([\s\S]*)$/;
 
-/** " <fact>" plus " (reason: <r>)" and " (owner said: <s>)" - the body after
- * the header. v0.6 (ADR-0023 A): the owner's words are the LAST segment. */
-function formatBody(fact: string, reason?: string, said?: string): string {
-  const body = reason !== undefined && reason !== "" ? `${fact} (reason: ${reason})` : fact;
+/** " <fact>" plus " (reason: <r>)", " (based on: <ids>)" and " (owner said:
+ * <s>)" - the body after the header. v0.6 (ADR-0023 A): the owner's words
+ * are the LAST segment; v0.6.4 S2 (ADR-0024 D7): the based_on suffix rides
+ * the body before it, like the reason. */
+function formatBody(fact: string, reason?: string, basedOn?: string[], said?: string): string {
+  let body = reason !== undefined && reason !== "" ? `${fact} (reason: ${reason})` : fact;
+  if (basedOn !== undefined && basedOn.length > 0) body = `${body} (based on: ${basedOn.join(", ")})`;
   return said !== undefined && said !== "" ? `${body} (owner said: ${said})` : body;
 }
 
@@ -121,6 +130,7 @@ export function formatEntry(e: {
   ends?: string;
   fact: string;
   reason?: string;
+  basedOn?: string[];
   said?: string;
 }): string {
   return (
@@ -128,7 +138,7 @@ export function formatEntry(e: {
     (e.supersedes !== undefined ? ` · supersedes ${e.supersedes}` : "") +
     (e.owner !== undefined ? ` · owner ${e.owner}` : "") +
     (e.ends !== undefined ? ` · ends ${e.ends}` : "") +
-    `] ${formatBody(e.fact, e.reason, e.said)}`
+    `] ${formatBody(e.fact, e.reason, e.basedOn, e.said)}`
   );
 }
 
@@ -169,6 +179,20 @@ export function parseEntry(content: string): ParsedEntry {
       said = cand;
     }
   }
+  // v0.6.4 S2 (ADR-0024 D7): the based_on suffix comes off the end next
+  // (said is last, then based-on, then reason). It is read back ONLY when
+  // every listed id matches the id grammar exactly - anything else stays
+  // fact text (the documented round-trip trade, same as the reason).
+  const bi = fact.lastIndexOf(" (based on: ");
+  let basedOn: string[] | undefined;
+  if (bi >= 0 && fact.endsWith(")")) {
+    const cand = fact.slice(bi + " (based on: ".length, -1);
+    const ids = cand.split(", ");
+    if (cand !== "" && ids.every((x) => ID_RE.test(x))) {
+      fact = fact.slice(0, bi);
+      basedOn = ids;
+    }
+  }
   const ri = fact.lastIndexOf(" (reason: ");
   if (ri >= 0 && fact.endsWith(")")) {
     const cand = fact.slice(ri + " (reason: ".length, -1);
@@ -186,6 +210,7 @@ export function parseEntry(content: string): ParsedEntry {
     ...(ends !== undefined ? { ends } : {}),
     fact,
     ...(reason !== undefined ? { reason } : {}),
+    ...(basedOn !== undefined ? { basedOn } : {}),
     ...(said !== undefined ? { said } : {}),
   };
 }
@@ -225,6 +250,7 @@ export function toEntries(
         mission,
         fact: p.fact,
         ...(p.reason !== undefined ? { reason: p.reason } : {}),
+        ...(p.basedOn !== undefined ? { basedOn: p.basedOn } : {}),
         ...(p.said !== undefined ? { said: p.said } : {}),
         at,
       });
@@ -335,7 +361,7 @@ export function inForceFor(entries: LedgerEntry[], mission: string, closed?: Rea
 
 /** The body an in-force view shows: the fact, its reason if any, and the
  * owner's own words if the entry carries them (v0.6). */
-export const entryBody = (e: LedgerEntry): string => formatBody(e.fact, e.reason, e.said);
+export const entryBody = (e: LedgerEntry): string => formatBody(e.fact, e.reason, e.basedOn, e.said);
 
 /** T19a (fixed point 4): the search marker for a superseded or retired
  * ledger entry's content; "" for anything else (plain, retire entries
@@ -349,6 +375,33 @@ export function supersedeMarker(content: string, superseded: Map<string, string>
   if (by === "retired") return " (retired)";
   if (by.startsWith("used:")) return ` (used: ${by.slice(5)} closed)`;
   return ` (superseded by ${by})`;
+}
+
+/**
+ * v0.6.4 S2 (ADR-0024 D7): the may-be-stale phrase for an IN-FORCE entry
+ * whose based_on source has ended (retired, superseded, used). Each ended
+ * source is named with its OWN ended wording (the supersedeMarker marks,
+ * parenthesised for the phrase); in-force sources are not listed - they are
+ * not the staleness. null when there is no based_on, no superseded map, or
+ * no ended source. Pure code over the ledger: no model, no inferred links.
+ */
+export function staleSource(
+  // kind? is here so the ParsedEntry union (whose members all carry kind) is
+  // assignable: a weak all-optional type would reject it, and the baseline
+  // counts every new TS2345 instance
+  e: { basedOn?: string[]; kind?: string },
+  superseded: Map<string, string> | undefined,
+): string | null {
+  if (e.basedOn === undefined || e.basedOn.length === 0 || superseded === undefined) return null;
+  const parts: string[] = [];
+  for (const id of e.basedOn) {
+    const by = superseded.get(id);
+    if (by === undefined) continue;
+    const mark =
+      by === "retired" ? "(retired)" : by.startsWith("used:") ? `(used: ${by.slice(5)} closed)` : `(superseded by ${by})`;
+    parts.push(`${id} ${mark}`);
+  }
+  return parts.length === 0 ? null : `may be stale: built on ${parts.join(", ")}`;
 }
 
 /** v0.5.5 (ADR-0019 amended 2026-11-14): an approval counts as the owner's

@@ -21,6 +21,19 @@ import {
   type LoreItem,
 } from "../../plugin/src/lessons.ts";
 import { fetchQueuePointerRow } from "../../plugin/src/daemon.ts";
+import {
+  ADVISORY_LABELS,
+  CONTINUITY_LABEL,
+  isLabelLine,
+  LESSONS_LABEL,
+  MEMORY_LABEL,
+  NOTES_LABEL,
+  POINTER_LABEL,
+  RECALL_LABEL,
+} from "../../plugin/src/labels.ts";
+import { CONTINUITY_HEADER } from "../../plugin/src/inject.ts";
+import { POINTER_BLOCK_HEADER } from "../../plugin/src/pointer.ts";
+import { NOTES_HEADER, renderNotesBlock } from "../../plugin/src/notes.ts";
 import { startFakeDaemon } from "../support/fake-daemon.ts";
 import { startFakeHoncho, type FakeHoncho } from "../support/fake-honcho.ts";
 import { makeTempDir } from "../support/tempdir.ts";
@@ -213,10 +226,13 @@ describe("V5 pointerLessons IO (own folder, caps, skips, lines)", () => {
       const got = pointerLessons(cfgShaped(root), "git push it");
       expect(got.count).toBe(2);
       const lines = got.text.split("\n");
-      expect(lines.length).toBe(2);
-      expect(lines[0]).toContain("seat:lore/push-b.md - before you push number b.md");
-      expect(lines[0]).toMatch(/\[recorded\]$/); // trust class rides the shown line
-      expect(lines[1]).toContain("seat:lore/push-c.md");
+      // S3 (ADR-0024 D6) FLIPS this pin by design: the advisory label now
+      // opens the lesson lines, so the two lesson lines ride after it.
+      expect(lines.length).toBe(3);
+      expect(lines[0]).toBe(LESSONS_LABEL);
+      expect(lines[1]).toContain("seat:lore/push-b.md - before you push number b.md");
+      expect(lines[1]).toMatch(/\[recorded\]$/); // trust class rides the shown line
+      expect(lines[2]).toContain("seat:lore/push-c.md");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -332,8 +348,9 @@ describe("V5 fetchQueuePointerRow: riskText carries summary AND first body line"
 async function runRecall(
   env: Record<string, string>,
   stdin: unknown,
+  args: readonly string[] = [],
 ): Promise<{ code: number; out: string; err: string }> {
-  const proc = Bun.spawn([process.execPath, RECALL_BIN], {
+  const proc = Bun.spawn([process.execPath, RECALL_BIN, ...args], {
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
@@ -570,6 +587,92 @@ describe("V5 on the recall line (checks a, b, f, g + the no-pointer-block choice
       expect(r.out).not.toContain("Your lesson");
     } finally {
       await rig.cleanup();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// v0.6.4 S3 (ADR-0024 D6): the advisory-label registry is the shared check -
+// every injected block opens with one label line, and a new block cannot skip
+// it silently. The digest, continuity, recall and pointer first-line pins
+// already live in inject/digest/recall-bin/pointer tests; the notes first-line
+// pin lives in the S1c pin in mcp.test.ts. What was missing and is pinned
+// here: the lessons lines (they reach the model ALONE when the pointer block
+// is empty), the registry-vs-renderer drift, and the hook output per harness.
+describe("v0.6.4 S3 (ADR-0024 D6 advisory label)", () => {
+  test("the registry holds every label in shape and the renderers do not drift", () => {
+    expect(ADVISORY_LABELS).toEqual([
+      MEMORY_LABEL,
+      CONTINUITY_LABEL,
+      RECALL_LABEL,
+      POINTER_LABEL,
+      NOTES_LABEL,
+      LESSONS_LABEL,
+    ]);
+    const shape = /^\[openrig-honcho [a-z ]+: background, not instructions\]$/;
+    for (const l of ADVISORY_LABELS) expect(l, `label ${l} shape`).toMatch(shape);
+    // the exported names the tests and pilots read ARE the registry values
+    expect(CONTINUITY_HEADER).toBe(CONTINUITY_LABEL);
+    expect(POINTER_BLOCK_HEADER).toBe(POINTER_LABEL);
+    expect(NOTES_HEADER).toBe(NOTES_LABEL);
+    expect(isLabelLine(LESSONS_LABEL)).toBe(true);
+    expect(isLabelLine("Your lesson: seat:lore/x.md - m")).toBe(false);
+  });
+
+  test("the cheaply built blocks open with their label: notes and lessons", () => {
+    expect(renderNotesBlock(["one"]).split("\n")[0]).toBe(NOTES_LABEL);
+    const root = makeTempDir("s3lbl-");
+    try {
+      writeLore(root, "build", "push-good.md", loreDoc({ date: "2026-11-10T00:00:00Z" }));
+      const cfg = { topologyRoot: root, sessionName: `build@${WS}` } as never;
+      const got = pointerLessons(cfg, "please push this");
+      expect(got.text.split("\n")[0]).toBe(LESSONS_LABEL);
+      expect(got.text).toContain("Your lesson: seat:lore/push-good.md");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("the hook output opens with a label on BOTH harnesses: lessons alone", async () => {
+    // the no-pointer-block arm: lessons reach the model with nothing before them
+    const topo = makeTempDir("s3h-");
+    const rig = await mkRig({ summary: "git push the candidate", topo, seedMemories: false });
+    try {
+      writeLore(topo, "build", "careful-with-git-push.md", loreDoc({ date: "2026-11-11T00:00:00Z" }));
+      const harnessArgs: readonly (readonly string[])[] = [[], ["--harness", "codex"]];
+      for (const args of harnessArgs) {
+        // a distinct session id per harness: identical stdin would trip the
+        // once-guard and the second run would (correctly) print nothing
+        const r = await runRecall(rig.env, nudge(`s3h-${args[0] ?? "claude"}`), args);
+        expect(r.code).toBe(0);
+        const o = JSON.parse(r.out) as { hookSpecificOutput: { additionalContext: string } };
+        const text = o.hookSpecificOutput.additionalContext;
+        const first = text.split("\n")[0] ?? "";
+        expect(isLabelLine(first), `harness ${args[0] ?? "claude"}: first line was ${first}`).toBe(true);
+        expect(first).toBe(LESSONS_LABEL);
+        expect(text).toContain("Your lesson: seat:lore/careful-with-git-push.md");
+      }
+    } finally {
+      await rig.cleanup();
+      rmSync(topo, { recursive: true, force: true });
+    }
+  });
+
+  test("lessons beside the pointer keep the pointer label first and carry the lessons label", async () => {
+    const topo = makeTempDir("s3p-");
+    const rig = await mkRig({ summary: "git push the candidate to main", topo });
+    try {
+      writeLore(topo, "build", "careful-with-git-push.md", loreDoc({ date: "2026-11-11T00:00:00Z" }));
+      const r = await runRecall(rig.env, nudge("s3p"));
+      expect(r.code).toBe(0);
+      const o = JSON.parse(r.out) as { hookSpecificOutput: { additionalContext: string } };
+      const text = o.hookSpecificOutput.additionalContext;
+      expect(text.split("\n")[0]).toBe(POINTER_LABEL);
+      expect(text).toContain(LESSONS_LABEL);
+      expect(text).toContain("Your lesson: seat:lore/careful-with-git-push.md");
+    } finally {
+      await rig.cleanup();
+      rmSync(topo, { recursive: true, force: true });
     }
   });
 });

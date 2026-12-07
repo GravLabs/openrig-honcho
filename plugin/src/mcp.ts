@@ -19,7 +19,8 @@ import { ageLabel, BREAK_RE, forScopeLabel, x3 } from "./inject.ts";
 import { logEvent } from "./log.ts";
 import { missionIdIsSecretShaped, normalizeMission, readRigMission, readSeatState, resolveSession, scopeFor, seatStatePath, setRigMission } from "./missions.ts";
 import { redact } from "./redact.ts";
-import { fetchLedgerPair, fetchMissionDecisions } from "./reader.ts";
+import { appendNote } from "./notes.ts";
+import { fetchLedgerPair, fetchMissionDecisions, fetchMissionEnded } from "./reader.ts";
 import {
   currentLedger,
   formatEntry,
@@ -29,6 +30,7 @@ import {
   parseEntry,
   supersededMap,
   endsToCheck,
+  staleSource,
   supersedeMarker,
   ownerChecked,
   ownerMark,
@@ -56,6 +58,10 @@ export interface McpDeps {
   cwd?: string;
   /** v0.5.9: git runner for the changed-since marks; tests inject one. */
   git?: GitRunner;
+  /** R30 F-1 (v0.6.4): the closed-row lookup ask shares between its in-force
+   * and ended sections; default closedRows (file-first, daemon when set).
+   * Tests inject a counter to prove the two sections see ONE set. */
+  closedFor?: (ids: string[]) => Promise<ReadonlySet<string>>;
 }
 
 const SERVER_INFO = { name: "rig_memory", version: "0.1.0" };
@@ -166,7 +172,7 @@ function toolList(deps: McpDeps): unknown[] {
     tools.push({
       name: "remember",
       description:
-        "Use in the same turn when the owner states a rule or decision for the team (\"from now on ...\", \"we always ...\"): record it here, not in a memory file. For what the team must keep doing (leader only): an owner decision, a team convention, an approval on the owner's word, or release/branch/waiting-for state as a status. One clear sentence with the reason; no progress notes. Record only what the owner actually decided. Set by_owner true when it is the owner's own word: checked against the turn, the owner's words are kept with it; otherwise it is stored as your own decision. An answer to a question raised in a queue row is scoped to that row (scope = the qitem id) unless the owner makes it general; it ends when the row closes. A reply that hands judgment back (\"use your judgment\", \"apply the rule as written\") is not a new rule - do not record it. Optional: reason, scope (rig | mission, the default | a qitem id), supersedes (an in-force d-id), kind (decision default | approval | status; newest per scope and mission wins), ends_with (the qitem id it is for; used when it closes). kind approval and superseding one are accepted only on an owner-started turn. The reply names the new id.",
+        "Use in the same turn when the owner states a rule or decision for the team (\"from now on ...\"): record it here, not in a memory file. For what the team must keep doing (leader only): an owner decision, a team convention, an approval on the owner's word, or release/branch/waiting-for state as a status. One clear sentence with the reason; no progress notes. Record only what the owner actually decided. Set by_owner true for the owner's own word: checked against the turn; otherwise it is stored as your own decision. An answer to a queue-row question is scoped to that row unless the owner makes it general; it ends when the row closes. A reply that hands judgment back (\"use your judgment\") is not a new rule - do not record it. Optional: reason, scope (rig | mission, the default | a qitem id), supersedes (an in-force d-id), based_on (in-force d-ids this builds on; [] means none; omitted, cited in-force ones are used), kind (decision default | approval | status; newest per scope and mission wins), ends_with (the qitem id it is for; used when it closes). kind approval and superseding one are accepted only on an owner-started turn. The reply names the new id.",
       inputSchema: {
         type: "object",
         properties: {
@@ -174,6 +180,12 @@ function toolList(deps: McpDeps): unknown[] {
           reason: { type: "string" },
           scope: { type: "string", description: "rig, mission (default), or a qitem id" },
           supersedes: { type: "string", description: "d-xxxxxxxx of an entry in the current ledger" },
+          based_on: {
+            type: "array",
+            items: { type: "string" },
+            description:
+              "d-xxxxxxxx ids of in-force entries this decision is built on; an empty list means none and disables the cited fallback; omitted, the in-force ids the fact or reason cite are used; never the supersedes target",
+          },
           kind: { type: "string", enum: ["decision", "approval", "status"] },
           ends_with: {
             type: "string",
@@ -277,13 +289,18 @@ async function callAsk(deps: McpDeps, args: Record<string, unknown>): Promise<To
   // decisions part; a failed or empty fetch appends nothing (never fails ask).
   if (missionId !== undefined && config.leaderPeer !== undefined) {
     try {
+      // R30 F-1: ONE closed-row computation per ask, shared by the in-force
+      // and ended sections - the same set, so a daemon that fails the first
+      // lookup and answers the second can never list one entry in force AND
+      // ended in one response. deps.closedFor is the test seam (the git and
+      // now precedent): a counter stub proves the sharing.
+      const rawClosedFor =
+        deps.closedFor ?? ((ids: string[]) => closedRows(config.stateDir, config.workspace, ids, config.daemonUrl));
+      let closedOnce: Promise<ReadonlySet<string>> | null = null;
+      const closedFor = (ids: string[]): Promise<ReadonlySet<string>> => (closedOnce ??= rawClosedFor(ids));
       // T24 F3 moved the cap out of fetchMissionDecisions; ask keeps its
       // exact newest-10 view.
-      const decisions = (
-        await fetchMissionDecisions(client, config.leaderPeer, missionId, undefined, (ids) =>
-          closedRows(config.stateDir, config.workspace, ids, config.daemonUrl),
-        )
-      ).slice(0, 10);
+      const decisions = (await fetchMissionDecisions(client, config.leaderPeer, missionId, undefined, closedFor)).slice(0, 10);
       if (decisions.length > 0) {
         const now = (deps.now ?? (() => new Date().toISOString()))();
         const lines: string[] = ["Recorded decisions in this mission:"];
@@ -299,12 +316,37 @@ async function callAsk(deps: McpDeps, args: Record<string, unknown>): Promise<To
           ]
             .filter((x) => x !== "")
             .join(", ");
+          // v0.6.4 S2 (ADR-0024 D7): ask is a surface seats ASK - an in-force
+          // decision whose based_on source ended says so, with the source's
+          // own ended wording ("may be stale: built on d-X (retired)").
           lines.push(
-            `- ${label}${d.kind === "approval" ? trustTag(d.ownerChecked === false ? "uncheckedApproval" : "approval") : d.kind === "status" ? trustTag("status") : trustTag("decision")}`,
+            `- ${label}${d.stale !== undefined ? `, ${d.stale}` : ""}${d.kind === "approval" ? trustTag(d.ownerChecked === false ? "uncheckedApproval" : "approval") : d.kind === "status" ? trustTag("status") : trustTag("decision")}`,
           );
           lines.push(...x3(d.content).split("\n"));
         }
         base = `${base}\n\n${lines.join("\n")}`;
+      }
+      // v0.6.4 S1b (ADR-0024 D5): ask is a surface seats ASK - it shows the
+      // mission's ENDED entries (retired, superseded, used = row closed) with
+      // each one's mark, newest first, capped at 5. History, not in force.
+      const nowE = (deps.now ?? (() => new Date().toISOString()))();
+      const ended = await fetchMissionEnded(client, config.leaderPeer, missionId, closedFor);
+      if (ended.length > 0) {
+        const elines: string[] = ["Ended entries of this mission (kept as history, not in force):"];
+        for (const e of ended.slice(0, 5)) {
+          const elabel = [
+            ageLabel(nowE, e.at) ?? "undated",
+            e.kind === "approval" ? (e.ownerChecked === false ? "approval, owner not checked" : "approval") : e.kind === "status" ? "status" : e.kind === "decision" && e.ownerUnchecked === true ? "owner not checked" : "",
+            forScopeLabel(e),
+          ]
+            .filter((x) => x !== "")
+            .join(", ");
+          elines.push(
+            `- ${elabel}${e.mark}${e.kind === "approval" ? trustTag(e.ownerChecked === false ? "uncheckedApproval" : "approval") : e.kind === "status" ? trustTag("status") : trustTag("decision")}`,
+          );
+          elines.push(...x3(e.content).split("\n"));
+        }
+        base = `${base}\n\n${elines.join("\n")}`;
       }
     } catch {
       // decisions are a bonus section; the chat answer above already stands
@@ -524,9 +566,17 @@ async function callSearch(deps: McpDeps, args: Record<string, unknown>): Promise
     lines.push(`- ${ageLabel(now, String(m.created_at ?? "")) ?? "undated"}${classTag(m.trust)}`);
     // v0.5.5: an unstamped approval on the ledger pair says so in words too
     const om = m.trust === "derived" ? "" : ownerMark(m.content);
+    // v0.6.4 S1b (ADR-0024 D5): a retire entry says WHICH entry it retires -
+    // it is an act on another entry, not a fact in its own right
+    const rp = parseEntry(m.content);
+    const rm = rp.kind === "retire" && rp.target !== undefined ? ` (retires ${rp.target})` : "";
+    // v0.6.4 S2 (ADR-0024 D7): an in-force hit whose based_on source ended
+    // says so here too - search is a surface seats ask.
+    const st = staleSource(rp, superseded);
+    const sm = st !== null ? ` ${st}` : "";
     const n = changed.get(String(i));
     const cm = n !== undefined ? ` (${changedLabel(n)})` : "";
-    lines.push(...x3(redact(m.content).text + supersedeMarker(m.content, superseded) + om + cm).split("\n"));
+    lines.push(...x3(redact(m.content).text + supersedeMarker(m.content, superseded) + om + rm + sm + cm).split("\n"));
   });
   lines.push("Messages:");
   if (messages.length === 0) lines.push("(none)");
@@ -606,14 +656,26 @@ const optStr = (v: unknown): string | undefined => (typeof v === "string" && v.t
 /** v0.6 (R28 F-A/F-I, R28b F-K): ledger text a seat writes (remember's fact
  * and reason, retire's reason) may not carry the owner-said marker or a line
  * break: the marker is renamed, every break of the shared set becomes one
- * space. */
+ * space. v0.6.4 R32 F-S2-C (ADR-0024 D7): the based-on marker is renamed the
+ * same way - a fact or reason literally ENDING in " (based on: d-x)" would
+ * otherwise fabricate a link at read time, because parseEntry peels exactly
+ * that suffix off the end. */
 export function defangLedgerText(t: string): string {
-  return t.replaceAll("(owner said:", "(owner-said:").replace(BREAK_RE, " ");
+  // R32 F-S2-D (review at cd7d244): FLATTEN FIRST, THEN RENAME. Renaming
+  // before the flatten let a marker split by a line break ("(based\non: ...")
+  // survive the rename and be REBUILT by BREAK_RE into a live marker -
+  // fabricating the link at write time. Flattening first closes that hole
+  // for both markers (the owner-said one had the same ordering since v0.6;
+  // a rebuilt owner marker was display-level only, this makes it moot).
+  return t
+    .replace(BREAK_RE, " ")
+    .replaceAll("(owner said:", "(owner-said:")
+    .replaceAll("(based on:", "(based-on:");
 }
 
 /** remember's optional fields; an invalid one is a usage error before any write. */
 function parseLedgerArgs(args: Record<string, unknown>):
-  | { ok: true; reason?: string; scope: string; supersedes?: string; kind: "decision" | "approval" | "status"; endsWith?: string; byOwner?: boolean }
+  | { ok: true; reason?: string; scope: string; supersedes?: string; kind: "decision" | "approval" | "status"; endsWith?: string; byOwner?: boolean; basedOn?: string[] }
   | { ok: false; usage: string } {
   const reason = optStr(args.reason);
   if (args.reason !== undefined && reason === undefined)
@@ -643,6 +705,15 @@ function parseLedgerArgs(args: Record<string, unknown>):
   const endsWith = optStr(args.ends_with);
   if (args.ends_with !== undefined && (endsWith === undefined || !validQitem(endsWith)))
     return { ok: false, usage: "remember: ends_with must be a queue item id (qitem-<14 digits>-<hex>)" };
+  // v0.6.4 S2 (ADR-0024 D7): based_on names the entries this one is built
+  // on. The ids are checked in force at the write (like supersedes) and
+  // ride the BODY as a suffix - never the header, which is strict grammar.
+  let basedOn: string[] | undefined;
+  if (args.based_on !== undefined) {
+    if (!Array.isArray(args.based_on) || !args.based_on.every((x) => typeof x === "string" && validId(x)))
+      return { ok: false, usage: "remember: based_on must be a list of decision ids (d- plus 8 hex)" };
+    basedOn = [...new Set(args.based_on as string[])];
+  }
   if (endsWith !== undefined && kindWord === "status")
     return { ok: false, usage: "remember: ends_with is for kind decision or approval" };
   return {
@@ -653,6 +724,7 @@ function parseLedgerArgs(args: Record<string, unknown>):
     kind: kindWord ?? "decision",
     ...(endsWith !== undefined ? { endsWith } : {}),
     ...(typeof byOwner === "boolean" ? { byOwner } : {}),
+    ...(basedOn !== undefined ? { basedOn } : {}),
   };
 }
 
@@ -680,13 +752,62 @@ function ownerRefusal(
 const isOwnerRefusal = (r: ToolResult): boolean =>
   r.isError === true && (r.content?.[0]?.text ?? "").startsWith(OWNER_REFUSAL_PREFIX);
 
+/**
+ * v0.6.4 S1c (ADR-0024 D5, the "Next-turn notes" bullet): the ONE list of
+ * tool replies that also write a seat note (shown once at the start of the
+ * seat's next turn, then cleared). A reply qualifies when the seat should
+ * ACT on it and the reply alone may be skimmed past:
+ * - any isError reply EXCEPT the immediate, self-explaining ones (usage
+ *   errors, the leader-only and disabled refusals, unknown tool, the
+ *   secret-shaped mission refusal, the decision_id format error): those
+ *   name a mistake the seat sees and fixes in the same breath;
+ * - success texts carrying a partial outcome or a demotion the seat would
+ *   otherwise miss: the owner-word demotion ("stored as your own
+ *   decision"), the decision-message spool / not-recorded notes, an
+ *   incomplete search, and stale_review keeps that did not fully apply.
+ * One line per warning, redacted inside appendNote; never fails the call.
+ */
+const NOTE_SKIP_PREFIXES = [
+  "usage:",
+  "remember is leader-only",
+  "retire is leader-only",
+  "stale_review is leader-only",
+  "memory unavailable: disabled",
+  "unknown tool",
+  "mission id looks like a secret",
+  "retire: decision_id must be",
+];
+const NOTE_SUCCESS_MARKERS = [
+  "stored as your own decision",
+  "decision message spooled",
+  "decision message not recorded",
+  "search incomplete:",
+  "the kept list is full:",
+  "not a pending proposal, ignored",
+];
+
+async function noteWarningFor(config: Config | null, toolName: string, res: ToolResult): Promise<void> {
+  if (config === null) return;
+  const text = res.content.length > 0 ? res.content[0].text : "";
+  if (text.trim() === "") return;
+  let warn: string | null = null;
+  if (res.isError === true) {
+    if (!NOTE_SKIP_PREFIXES.some((p) => text.startsWith(p))) warn = text;
+  } else {
+    const line = text.split("\n").find((l) => NOTE_SUCCESS_MARKERS.some((m) => l.includes(m)));
+    if (line !== undefined) warn = line.trim();
+  }
+  if (warn === null) return;
+  await appendNote(config.stateDir, config.workspace, config.peer, `tool ${toolName}: ${warn}`);
+}
+
 async function callRemember(deps: McpDeps, args: Record<string, unknown>): Promise<ToolResult> {
   const config = deps.config;
   const client = deps.client;
   if (config === null || client === null) return textResult("memory unavailable: disabled", true);
   if (!isLeaderSeat(config)) return textResult("remember is leader-only", true);
   if (typeof args.fact !== "string" || args.fact.trim() === "") {
-    return textResult("usage: remember {fact: string, reason?, scope?, supersedes?, kind?, ends_with?}", true);
+    return textResult("usage: remember {fact: string, reason?, scope?, supersedes?, based_on?, kind?, ends_with?}", true);
   }
   const led = parseLedgerArgs(args);
   if (!led.ok) return textResult(led.usage, true);
@@ -716,10 +837,14 @@ async function callRemember(deps: McpDeps, args: Record<string, unknown>): Promi
   // split the entry on that marker instead of the real one - defang it.
   const said = turn.ok && turn.words !== undefined ? turn.words.replaceAll("(owner said:", "(owner-said:") : undefined;
   try {
+    // v0.6.4 S2 (ADR-0024 D7): the in-force set is read for EVERY remember
+    // now - based_on is checked against it, and the omitted-based_on
+    // fallback picks the cited ids from it. S1b's set: closed rows included,
+    // so a used entry is not in force here either.
+    const cur = await inForceWithClosed(client, config);
     // supersedes must name an entry IN the current ledger; checked against
     // the server BEFORE anything is written - a bad id writes nothing.
     if (led.supersedes !== undefined) {
-      const cur = currentLedger(await ledgerFromServer(client, config.peer));
       const target = cur.find((e) => e.id === led.supersedes);
       if (target === undefined)
         return textResult(`remember: supersedes ${led.supersedes} is not in the current ledger`, true);
@@ -727,6 +852,32 @@ async function callRemember(deps: McpDeps, args: Record<string, unknown>): Promi
       // F-N5: only a STAMPED one - an unstamped (pre-v0.5.5) approval is a
       // recorded entry, which its own seat may end like a decision.
       if (ownerChecked(target) && !turn.ok) return ownerRefusal("supersede", turn.why, target.id, target.kind);
+    }
+    // v0.6.4 S2 (ADR-0024 D7): based_on - explicit ids must ALL be in force
+    // (refused like supersedes, nothing written); omitted, the ids the fact
+    // or reason text cites are picked up, IN FORCE ONLY - ended and unknown
+    // ones are ignored silently, exactly as the ADR says.
+    // Architect 04:15Z fix 2: the supersedes target is NEVER a based_on
+    // source. The write this remember performs ends the target, so an entry
+    // built on it would be may-be-stale the instant it lands - withheld from
+    // the digest and the pointer by its own supersedes. Explicit: refused.
+    // Cited fallback: dropped silently (the wording "replaces d-A" is normal).
+    const inForceIds = new Set(cur.map((e) => e.id));
+    let basedOn = led.basedOn;
+    if (basedOn !== undefined) {
+      if (led.supersedes !== undefined && basedOn.includes(led.supersedes))
+        return textResult(
+          `remember: based_on ${led.supersedes} is the supersedes target - an entry cannot build on what it supersedes`,
+          true,
+        );
+      const bad = basedOn.find((bid) => !inForceIds.has(bid));
+      if (bad !== undefined)
+        return textResult(`remember: based_on ${bad} is not in the current ledger`, true);
+      if (basedOn.length === 0) basedOn = undefined;
+    } else {
+      const cited = [...`${content0} ${reason ?? ""}`.matchAll(/d-[0-9a-f]{8}/g)].map((m) => m[0]);
+      const picked = [...new Set(cited)].filter((cid) => inForceIds.has(cid) && cid !== led.supersedes);
+      basedOn = picked.length > 0 ? picked : undefined;
     }
     const id = newDecisionId(config.peer, now, content0);
     const content = formatEntry({
@@ -741,6 +892,7 @@ async function callRemember(deps: McpDeps, args: Record<string, unknown>): Promi
       ...(ends !== undefined ? { ends } : {}),
       fact: content0,
       ...(reason !== undefined ? { reason } : {}),
+      ...(basedOn !== undefined ? { basedOn } : {}),
     });
     const sess = await leaderSession(client, config, now);
     if (!sess.ok) return textResult(`memory unavailable: ${sess.why}`, true);
@@ -795,6 +947,21 @@ async function callRemember(deps: McpDeps, args: Record<string, unknown>): Promi
 }
 
 /**
+ * v0.6.4 S1b (ADR-0024 D5 write bullet): the writer's in-force view - the
+ * SAME set every reader computes, closed rows included (file-first, daemon
+ * only when configured). A used entry (its row closed) counts as ended here
+ * too, so remember's supersedes and retire refuse it exactly like a retired
+ * id. The two used to decide "in force" without the closed set.
+ */
+async function inForceWithClosed(client: HonchoClient, config: Config): Promise<LedgerEntry[]> {
+  const items = await ledgerFromServer(client, config.peer);
+  const ends = endsToCheck(items);
+  const closed =
+    ends.length > 0 ? await closedRows(config.stateDir, config.workspace, ends, config.daemonUrl) : undefined;
+  return currentLedger(items, closed);
+}
+
+/**
  * T19a: retire {decision_id, reason} - leader-only, same refusal and logging
  * shape as remember. The target must be in the current ledger; a retired
  * entry stays in memory (history, search) but leaves in-force views. Writes
@@ -814,7 +981,7 @@ async function callRetire(deps: McpDeps, args: Record<string, unknown>): Promise
   const reasonR = defangLedgerText(redact(reason).text);
   const now = (deps.now ?? (() => new Date().toISOString()))();
   try {
-    const cur = currentLedger(await ledgerFromServer(client, config.peer));
+    const cur = await inForceWithClosed(client, config);
     const entry = cur.find((e) => e.id === target);
     if (entry === undefined) return textResult(`retire: ${target} is not in the current ledger`, true);
     // v0.5.5 (ADR-0019 amended 2026-11-14): ending an owner approval is the
@@ -1105,6 +1272,10 @@ export async function handleLine(line: string, deps: McpDeps): Promise<string | 
         const toolName = typeof p.name === "string" ? p.name : "unknown";
         const t0 = Date.now();
         const { res, refused, logExtra } = await handleCall(deps, msg.params);
+        // v0.6.4 S1c: a qualifying warning reply also lands in the seat's
+        // notes file, shown once at the start of its next turn (the single
+        // chokepoint every tools/call passes; never fails the call)
+        await noteWarningFor(deps.config, toolName, res);
         if (deps.config !== null) {
           // O1 (ADR-0017 decision 6): MCP lines gain the seat's session name
           // and, when the daemon knows one, its current in-progress qitem -

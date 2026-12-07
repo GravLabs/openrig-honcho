@@ -14,6 +14,7 @@ import type { Config } from "./env.ts";
 import { sanitizeVisible } from "./pointer.ts";
 import { trustTag } from "./trust.ts";
 import { changedLabel } from "./changed.ts";
+import { LESSONS_LABEL } from "./labels.ts";
 
 /** The fixed risky-action list (row brief point 1, one place). */
 export const RISKY_WORDS: readonly string[] = [
@@ -177,7 +178,11 @@ export function pointerLessons(
         /* no marks */
       }
     }
-    return { text: picked.map((i) => lessonLine(i, marks.get(i.slug))).join("\n"), count: picked.length };
+    // v0.6.4 S3 (ADR-0024 D6): the advisory label opens the lesson lines
+    // too - they reach the model ALONE when the pointer block is empty,
+    // and every injected block must open with its label line.
+    const lines = picked.map((i) => lessonLine(i, marks.get(i.slug)));
+    return { text: [LESSONS_LABEL, ...lines].join("\n"), count: picked.length };
   } catch {
     return nothing; // any IO damage: silence, never a failed hook
   }

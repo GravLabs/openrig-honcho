@@ -77,5 +77,10 @@ per-entry count over time, so "unused" cannot be measured yet.
   by asking.
 - One new state file per seat (next-turn notes) and one per workspace (shown counts).
 - The header grammar is unchanged; a v0.6.2 reader shows `(based on: …)` as part of the text.
+  Accepted residual (R32 F-S2-B): an entry with both a reason and `based_on` reads, on a v0.6.3
+  or older reader, with the based-on suffix inside the reason text. Display only, rollout window
+  only; fact, id and owner words are intact.
+- Staleness is one step, not transitive (R32): if A is built on B and B on C, retiring C marks B,
+  not A. A lead who retires B then marks A. Revisit if the shown counts show chains in use.
 - Gate: unit, contract, chaos, integration, heavy, scan, validate as before; each slice adds its
   own unit pins, and review tries to break each one.

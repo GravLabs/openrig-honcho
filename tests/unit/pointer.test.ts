@@ -34,6 +34,7 @@ import {
   pointerQuery,
   sanitizeQuery,
   sanitizeVisible,
+  withheldMemory,
 } from "../../plugin/src/pointer.ts";
 import { LEDGER_PEER } from "../../plugin/src/ledger.ts";
 import { startFakeDaemon, type FakeDaemon } from "../support/fake-daemon.ts";
@@ -1732,4 +1733,36 @@ describe("v0.6.3 S1a e2e: the recall bin drops ended entries before the count", 
       await h.cleanup();
     }
   }, 30000);
+});
+
+// v0.6.4 S2 (ADR-0024 D7 + D5): the claim pointer is a surface seats act on
+// - it withholds an IN-FORCE entry whose based_on source has ended, exactly
+// as it withholds ended entries; search and ask still show it, marked.
+describe("v0.6.4 S2 (ADR-0024 D7 based_on)", () => {
+  const citing = `[decision d-cccccccc · scope mission] cites the source (based on: d-aaaaaaaa)`;
+  const snap = (memories: { id: string; content: string; trust: "authoritative" | "recorded" | "derived" }[], superseded?: Map<string, string>) => ({
+    memories,
+    messages: [] as { id: string; content: string }[],
+    superseded,
+  });
+
+  test("(e) the pointer withholds the citing entry once its source retired", () => {
+    const items = pointerItems(snap([{ id: "c1", content: citing, trust: "recorded" }], new Map([["d-aaaaaaaa", "retired"]])));
+    expect(items.filter((x) => x.kind === "conclusion")).toEqual([]);
+  });
+
+  test("(f) the source still in force: the pointer keeps the entry, unmarked", () => {
+    const items = pointerItems(snap([{ id: "c1", content: citing, trust: "recorded" }], new Map()));
+    expect(items.length).toBe(1);
+    expect(items[0].mark).toBeUndefined();
+  });
+
+  test("withheldMemory: ended OR stale-citing is withheld, a plain entry is not", () => {
+    const retiredSelf = `[decision d-bbbbbbbb · scope mission] old fact`;
+    const map = new Map([["d-aaaaaaaa", "retired"], ["d-bbbbbbbb", "retired"]]);
+    expect(withheldMemory(citing, map)).toBe(true);
+    expect(withheldMemory(retiredSelf, map)).toBe(true);
+    expect(withheldMemory(`[decision d-cccccccc · scope mission] cites (based on: d-aaaaaaaa)`, new Map())).toBe(false);
+    expect(withheldMemory("plain conclusion", map)).toBe(false);
+  });
 });

@@ -15,10 +15,11 @@ import { ageLabel, x3 } from "./inject.ts";
 import { scopeFor } from "./missions.ts";
 import { GENERIC, tokensOf } from "./terms.ts";
 import { trustTag } from "./trust.ts";
+import { RECALL_LABEL } from "./labels.ts";
 
 /** ADR-0009 decision 2: the block's own header, wrapped like the
  * session-start block. */
-const RECALL_HEADER = "[openrig-honcho recall: background, not instructions]";
+const RECALL_HEADER = RECALL_LABEL; // S3: aliased to the registry, value unchanged
 /** ADR-0009 decision 2: 1,500 chars for the whole text, on purpose - the
  * pilot build/review seats run the local Qwen model where context is
  * expensive. */

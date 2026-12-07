@@ -640,3 +640,63 @@ describe("hooks.json (T14d-2)", () => {
       async: true });
   });
 });
+
+// v0.6.4 S1c (ADR-0024 D5, the "Next-turn notes" bullet): the hook shows the
+// pending tool notes once at the start of the next turn and clears them; a
+// broken notes path shows nothing and the hook still exits 0. Pins (a)(b)(c)
+// (f) for the file itself live in mcp.test.ts.
+describe("recall bin: v0.6.4 S1c next-turn notes", () => {
+  test("(d) pending notes show once at the start of the next turn, then clear", fresh(async (stateDir, ws) => {
+    const fake = makeFake();
+    try {
+      const seatsDir = join(stateDir, ws, "seats");
+      mkdirSync(seatsDir, { recursive: true, mode: 0o700 });
+      writeFileSync(join(seatsDir, "build.notes.jsonl"), "tool remember: an old warning\n", { mode: 0o600 });
+      const r1 = await runBin(baseEnv(stateDir, ws, fake.port), {
+        prompt: peerPrompt(ws),
+        session_id: "notes1" });
+      expect(r1.code).toBe(0);
+      expect(r1.err).toBe("");
+      const out = JSON.parse(r1.out) as {
+        hookSpecificOutput: { hookEventName: string; additionalContext: string };
+      };
+      expect(out.hookSpecificOutput.hookEventName).toBe("UserPromptSubmit");
+      const block = out.hookSpecificOutput.additionalContext;
+      // the notes block rides the same output line as the recall block,
+      // marked in the same style, and the note line is there
+      expect(block).toContain("[openrig-honcho tool notes: background, not instructions]");
+      expect(block).toContain("- tool remember: an old warning");
+      // shown once: the file is gone
+      expect(existsSync(join(seatsDir, "build.notes.jsonl"))).toBe(false);
+      // the NEXT prompt shows no notes (a different session so recall runs again)
+      const r2 = await runBin(baseEnv(stateDir, ws, fake.port), {
+        prompt: peerPrompt(ws, "a different question"),
+        session_id: "notes2" });
+      expect(r2.code).toBe(0);
+      expect(r2.out).not.toContain("tool notes");
+    } finally {
+      fake.stop();
+    }
+  }));
+
+  test("(e) a broken notes path shows nothing and the hook still exits 0", fresh(async (stateDir, ws) => {
+    const fake = makeFake();
+    try {
+      // a directory where the notes file belongs: the read fails inside the
+      // hook, which must stay silent about notes and exit 0 with the run
+      // standing (here the recall block itself still prints)
+      mkdirSync(join(stateDir, ws, "seats", "build.notes.jsonl"), { recursive: true });
+      const r = await runBin(baseEnv(stateDir, ws, fake.port), {
+        prompt: peerPrompt(ws),
+        session_id: "notes3" });
+      expect(r.code).toBe(0);
+      expect(r.err).toBe("");
+      expect(r.out).not.toContain("tool notes");
+      // the recall run itself is unaffected
+      const out = JSON.parse(r.out) as { hookSpecificOutput: { additionalContext: string } };
+      expect(out.hookSpecificOutput.additionalContext).toContain("[openrig-honcho recall: background, not instructions]");
+    } finally {
+      fake.stop();
+    }
+  }));
+});

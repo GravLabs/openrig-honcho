@@ -1,7 +1,7 @@
 # openrig-honcho
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.6.3-green.svg)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v0.6.4-green.svg)](CHANGELOG.md)
 [![Honcho](https://img.shields.io/badge/Honcho-3.5--3.8-orange.svg)](https://github.com/plastic-labs/honcho)
 
 **Shared memory for a team of coding agents.** A plugin for Claude Code and Codex seats in
@@ -47,7 +47,7 @@ as the human speaking, give every seat the same identity, and skip memory on res
 
 ```bash
 # 1. Get the plugin from a release tag.
-git clone --depth 1 --branch v0.6.3 https://github.com/GravLabs/openrig-honcho
+git clone --depth 1 --branch v0.6.4 https://github.com/GravLabs/openrig-honcho
 cp -r openrig-honcho/plugin my-rig/plugins/openrig-honcho
 
 # 2. Create the rig's workspace once. The plugin never creates or deletes workspaces.

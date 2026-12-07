@@ -12,7 +12,7 @@
 
 import { redact } from "./redact.ts";
 import { sanitizeVisible } from "./pointer.ts";
-import { currentLedger, usedApproval, type LedgerEntry } from "./ledger.ts";
+import { currentLedger, staleSource, supersededMap, usedApproval, type LedgerEntry } from "./ledger.ts";
 import { hasRealFollowOn, isMachineryRow, type OutcomeRecord } from "./outcomes.ts";
 import { parseShownList, SHOWN_KINDS, type ShownKind } from "./shown.ts";
 import { scannableEntry } from "./stop.ts";
@@ -570,6 +570,109 @@ figure{margin:8px 0;background:var(--card);border:1px solid var(--line);border-r
 .dot.decision{stroke:var(--c1);color:var(--c1)}.dot.approval{stroke:var(--c7);color:var(--c7)}.dot.status{stroke:var(--c3);color:var(--c3)}.x{fill:var(--muted);font-size:12px}`;
 
 /** The whole page. */
+// ------------------------------------------------------------- S4 unshown
+/** v0.6.4 S4 (ADR-0024 decision 4, "trimming, measure first"): which in-force
+ * decisions and approvals nobody has been shown for the window any more, so
+ * the lead can retire dead ones BY HAND. No automatic trim; the trim rule
+ * waits for this data.
+ *
+ * DERIVED from the event log - NO new state file: the log is append-only
+ * (log.ts never prunes it) and every showing surface records kind:id entries
+ * with a ts - session-start's continuity shown list (the digest) and the
+ * recall pointer's shown entries. The ADR's per-workspace shown-count file
+ * stays unbuilt while the log can answer the question; if a future pruner
+ * ever shortens the log below the window, THIS section is what would move to
+ * state - the derivation, not the rendering. */
+export interface UnshownRow {
+  id: string;
+  kind: "decision" | "approval";
+  /** whole days since the entry was written */
+  ageDays: number;
+  /** the newest ts any shown list carried this id; null = never in the log */
+  last: string | null;
+  /** times shown inside the same day-window the usage table uses */
+  times: number;
+  /** "withheld: may be stale" when the entry's based_on source ended (S2,
+   * D5/D7): the digest withholds it by design, and the lead sees why here */
+  withheld: string | null;
+  /** the fact; "" in counts-only mode (the existing ledger-node rule) */
+  text: string;
+}
+
+/** Per "kind:id" (decision and approval only): times shown inside the window
+ * and the newest ts over the WHOLE log (the log outlives the window, so
+ * "last shown" may predate it). The window rule is shownUsed's: a day-key
+ * comparison against `first`, and a line newer than `now` is ignored. Pure:
+ * no file is read or written. */
+export function shownCounts(
+  logLines: unknown[],
+  now: string,
+  days: number,
+): Map<string, { times: number; last: number }> {
+  const end = Date.parse(now);
+  const first = new Date(end - (days - 1) * DAY_MS).toISOString().slice(0, 10);
+  const out = new Map<string, { times: number; last: number }>();
+  for (const line of logLines) {
+    const o = line as Record<string, unknown> | null;
+    if (o === null || typeof o !== "object") continue;
+    const ts = typeof o.ts === "string" ? o.ts : "";
+    const t = Date.parse(ts);
+    if (Number.isNaN(t) || t > end) continue;
+    const list = parseShownList(o.shown);
+    if (list === undefined) continue;
+    const inWindow = ts.slice(0, 10) >= first;
+    for (const e of list) {
+      const kind = e.slice(0, e.indexOf(":"));
+      if (kind !== "decision" && kind !== "approval") continue;
+      const cur = out.get(e);
+      if (cur === undefined) out.set(e, { times: inWindow ? 1 : 0, last: t });
+      else {
+        if (inWindow) cur.times += 1;
+        if (t > cur.last) cur.last = t;
+      }
+    }
+  }
+  return out;
+}
+
+/** The rows for the report section: in-force decisions and approvals (never
+ * status, never an ended entry), at least `days` old, and not shown inside
+ * the window (or never shown in the log at all). Oldest first. Pure. */
+export function unshownRows(
+  ledger: LedgerEntry[],
+  closed: ReadonlySet<string> | undefined,
+  logLines: unknown[],
+  now: string,
+  days: number,
+  countsOnly: boolean,
+): UnshownRow[] {
+  const superseded = supersededMap(ledger, closed);
+  const counts = shownCounts(logLines, now, days);
+  const end = Date.parse(now);
+  const first = new Date(end - (days - 1) * DAY_MS).toISOString().slice(0, 10);
+  const rows: UnshownRow[] = [];
+  for (const e of currentLedger(ledger, closed)) {
+    if (e.kind !== "decision" && e.kind !== "approval") continue;
+    const at = Date.parse(e.at);
+    // younger than the window: not listed (13d at days=14 stays out)
+    if (Number.isNaN(at) || end - at < days * DAY_MS) continue;
+    const c = counts.get(`${e.kind}:${e.id}`);
+    // shown inside the window: not this section's subject
+    if (c !== undefined && new Date(c.last).toISOString().slice(0, 10) >= first) continue;
+    const st = staleSource(e, superseded);
+    rows.push({
+      id: e.id,
+      kind: e.kind,
+      ageDays: Math.floor((end - at) / DAY_MS),
+      last: c === undefined ? null : new Date(c.last).toISOString(),
+      times: c?.times ?? 0,
+      withheld: st !== null ? "withheld: may be stale" : null,
+      text: countsOnly ? "" : clean(e.fact, TEXT_MAX),
+    });
+  }
+  return rows.sort((a, b) => b.ageDays - a.ageDays);
+}
+
 export function renderReport(input: ReportInput): string {
   const u = usage(input.logLines, input.now, input.days);
   const og = outcomeGroups(input.outcomes);
@@ -668,6 +771,37 @@ export function renderReport(input: ReportInput): string {
         shown.map((n) => [esc(n.id), esc(n.kind), ...(input.countsOnly ? [] : [esc(n.scope)]), esc(n.at.slice(0, 10)), ...(input.countsOnly ? [] : [esc(n.text ?? "")])]),
       ),
     );
+  }
+  // v0.6.4 S4 (ADR-0024 D4): the trimming measure. No automatic trim - the
+  // lead retires dead entries by hand from this list; the trim rule waits
+  // for the data. Stale entries (S2) are listed marked: the digest already
+  // withholds them, so the lead sees WHY they are not in the digest.
+  if (input.ledger !== null) {
+    const rows = unshownRows(input.ledger, input.closed, input.logLines, input.now, input.days, input.countsOnly);
+    parts.push(`<h2>In force, not shown in ${input.days} days</h2>`);
+    if (rows.length === 0) {
+      parts.push(
+        `<p class="muted">None: every in-force decision or approval at least ${input.days} days old was shown inside the log window (or the log carries no shown ids yet - the measurement is the hooks' shown records).</p>`,
+      );
+    } else {
+      parts.push(
+        `<p class="muted">Older than ${input.days} days and shown zero times inside it. The lead retires dead ones by hand (retire, or remember with supersedes); nothing here is removed automatically. A "withheld" row is stale by design (S2): its based_on source ended, so the digest already drops it.</p>`,
+        table(
+          input.countsOnly
+            ? ["Entry", "Kind", "Age (days)", "Last shown", "Times shown", "Note"]
+            : ["Entry", "Kind", "Age (days)", "Last shown", "Times shown", "Note", "Text"],
+          rows.map((r) => [
+            esc(r.id),
+            esc(r.kind),
+            String(r.ageDays),
+            r.last === null ? "never" : esc(r.last.slice(0, 10)),
+            String(r.times),
+            esc(r.withheld ?? ""),
+            ...(input.countsOnly ? [] : [esc(r.text)]),
+          ]),
+        ),
+      );
+    }
   }
   parts.push(`<h2>Health</h2>`);
   parts.push(

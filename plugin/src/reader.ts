@@ -18,7 +18,7 @@ import type { Config } from "./env.ts";
 import { type Conclusion, type HonchoClient } from "./honcho.ts";
 import { readSeatState, resolveSession, normalizeMission, readRigMission, seatStatePath, scopeFor } from "./missions.ts";
 import { ensureSession, freeN } from "./writer.ts";
-import { currentLedger, endsToCheck, entryBody, inForceFor, LEDGER_PEER, ownerChecked, ownerUnchecked, toEntries } from "./ledger.ts";
+import { currentLedger, endsToCheck, entryBody, inForceFor, LEDGER_PEER, ownerChecked, ownerUnchecked, parseEntry, staleSource, supersededMap, supersedeMarker, toEntries } from "./ledger.ts";
 import { closedRows } from "./closed.ts";
 import { markStaleShown, pickStaleForDigest, readStaleState, staleStateExists, writeStaleState, type StaleProposal, type StaleState } from "./stale.ts";
 import { maybeLessonSuggestion, recordLessonSuggestion } from "./lesson.ts";
@@ -190,25 +190,100 @@ export async function fetchMissionDecisions(
   const entries = toEntries(items);
   const ends = endsToCheck(entries);
   const closed = closedFor !== undefined && ends.length > 0 ? await closedFor(ends) : undefined;
-  return inForceFor(entries, mission, closed).map((e) => ({
-    content: entryBody(e),
-    at: e.at,
-    id: e.id,
-    kind: e.kind === "approval" ? ("approval" as const) : e.kind === "status" ? ("status" as const) : ("decision" as const),
-    // T19b: scope lets the digest match approvals to open items; the old
-    // renderer and the ask tool ignore it.
-    scope: e.scope,
-    // C2 (R28 F-B): decisions carry the stamp flag too, and additionally the
-    // derived ownerUnchecked flag - the ONE rule from ledger.ts (claims
-    // owner authority without the stamp). Labels mark on ownerUnchecked,
-    // never on the bare missing stamp: an unstamped decision that does not
-    // name the owner reads exactly as before.
-    ...(e.kind === "approval"
-      ? { ownerChecked: ownerChecked(e) }
-      : e.kind === "decision"
-        ? { ownerChecked: ownerChecked(e), ownerUnchecked: ownerUnchecked(e) }
-        : {}),
-  }));
+  // v0.6.4 S2 (ADR-0024 D7): the same ended-map the mark rule reads - an
+  // in-force decision whose based_on source has ended carries `stale`; the
+  // digest withholds it (D5), ask and search show it with the mark.
+  const superseded = supersededMap(entries, closed);
+  return inForceFor(entries, mission, closed).map((e) => {
+    const st = staleSource(e, superseded);
+    return {
+      content: entryBody(e),
+      at: e.at,
+      id: e.id,
+      kind: e.kind === "approval" ? ("approval" as const) : e.kind === "status" ? ("status" as const) : ("decision" as const),
+      // T19b: scope lets the digest match approvals to open items; the old
+      // renderer and the ask tool ignore it.
+      scope: e.scope,
+      // C2 (R28 F-B): decisions carry the stamp flag too, and additionally the
+      // derived ownerUnchecked flag - the ONE rule from ledger.ts (claims
+      // owner authority without the stamp). Labels mark on ownerUnchecked,
+      // never on the bare missing stamp: an unstamped decision that does not
+      // name the owner reads exactly as before.
+      ...(e.kind === "approval"
+        ? { ownerChecked: ownerChecked(e) }
+        : e.kind === "decision"
+          ? { ownerChecked: ownerChecked(e), ownerUnchecked: ownerUnchecked(e) }
+          : {}),
+      ...(st !== null ? { stale: st } : {}),
+    };
+  });
+}
+
+/** S1b (ADR-0024 D5, ask bullet): ask is a surface seats ASK, so unlike the
+ * digest it also shows this mission's ENDED entries - retired, superseded and
+ * used (row closed) - each with the ledger's existing mark from
+ * supersedeMarker, computed from the raw conclusion content exactly as
+ * search computes it. Same leader-own-sessions filter and mission rule as
+ * fetchMissionDecisions. Newest first, UNCAPPED (F3: the cap is the
+ * caller's). Any failure is an empty list, never a throw - the caller's
+ * try/catch keeps ask standing on the chat answer. */
+export async function fetchMissionEnded(
+  client: HonchoClient,
+  leaderPeer: string,
+  mission: string,
+  closedFor?: (ids: string[]) => Promise<ReadonlySet<string>>,
+): Promise<(InjectionDecision & { mark: string })[]> {
+  const pair = await fetchLedgerPair(client, leaderPeer);
+  const items = pair.items
+    .filter(
+      (c) =>
+        typeof c.session_id === "string" &&
+        parseSessionId(c.session_id)?.peer === leaderPeer &&
+        typeof c.content === "string" &&
+        c.content.trim() !== "",
+    )
+    // normalised to exactly the toEntries shape: Conclusion.session_id is
+    // string | null there, toEntries takes string | undefined (the same
+    // narrowing every other filter here does; the map keeps this new call
+    // site from adding an instance to the baseline's Conclusion[] errors)
+    .map((c) => ({ id: c.id, content: c.content, session_id: c.session_id ?? undefined, created_at: c.created_at }));
+  const entries = toEntries(items);
+  const ends = endsToCheck(entries);
+  const closed = closedFor !== undefined && ends.length > 0 ? await closedFor(ends) : undefined;
+  const superseded = supersededMap(entries, closed);
+  const inForce = new Set(currentLedger(entries, closed).map((e) => e.id));
+  // the raw content behind each ledger id: supersedeMarker parses content,
+  // and a parsed entry carries no header to parse.
+  const contentOf = new Map<string, string>();
+  for (const c of items) {
+    if (typeof c.content !== "string") continue;
+    const p = parseEntry(c.content);
+    // "id" in p: the retire member of the ParsedEntry union has no id (and
+    // supersedeMarker returns "" for it anyway - a retire act is not an ended
+    // MARK); only id-carrying entries get a raw-content row
+    if (p.kind !== "plain" && "id" in p) contentOf.set(p.id, c.content);
+  }
+  const out: (InjectionDecision & { mark: string })[] = [];
+  for (const e of entries) {
+    if (inForce.has(e.id)) continue;
+    if (e.scope !== "rig" && e.mission !== mission) continue;
+    const mark = supersedeMarker(contentOf.get(e.id) ?? "", superseded);
+    if (mark === "") continue; // not an ended MARK: not this section's business
+    out.push({
+      content: entryBody(e),
+      at: e.at,
+      id: e.id,
+      kind: e.kind === "approval" ? ("approval" as const) : e.kind === "status" ? ("status" as const) : ("decision" as const),
+      scope: e.scope,
+      ...(e.kind === "approval"
+        ? { ownerChecked: ownerChecked(e) }
+        : e.kind === "decision"
+          ? { ownerChecked: ownerChecked(e), ownerUnchecked: ownerUnchecked(e) }
+          : {}),
+      mark,
+    });
+  }
+  return out.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
 }
 
 /**
@@ -524,6 +599,15 @@ async function buildContinuity(a: {
   // an approval whose scope names one of the open items moves under its own
   // heading and leaves part 3 - no duplicates.
   const allDec = decisions ?? [];
+  // v0.6.4 R32 F-S2-A (ADR-0024 D5 + D7): the digest input never carries a
+  // stale entry. fetchMissionDecisions marks an in-force entry whose based_on
+  // source ended (staleSource); ask shows it marked, but the digest is a
+  // surface seats ACT on, so it is withheld HERE - before the held/split, so
+  // the rendered text never shows it and shownIds never count it as shown
+  // (the Stop hook's used-scan reads those). Stale approvals are withheld by
+  // the same filter: same D5 rule. The legacy renderInjection keeps its own
+  // d.stale check; ask keeps its own marked view (the same fetch is shared).
+  const freshDec = allDec.filter((d) => d.stale === undefined);
   const heldByOpen = (d: InjectionDecision): boolean =>
     d.kind === "approval" && d.scope !== undefined && openIds.has(d.scope);
   // T20c rule 1 (O4, fails safe): an approval scoped to a queue item appears
@@ -538,8 +622,8 @@ async function buildContinuity(a: {
   // ONLY, and AFTER the held approvals are picked - an approval for an open
   // item can no longer be crowded out by 10 newer entries. Held approvals
   // are uncapped (the render cap bounds the block either way).
-  const approvals = allDec.filter(heldByOpen);
-  const decisionsInForce = allDec
+  const approvals = freshDec.filter(heldByOpen);
+  const decisionsInForce = freshDec
     .filter((d) => !heldByOpen(d) && !staleScopedApproval(d))
     .slice(0, 10);
   // v0.5.9 (ADR-0019 amended 2026-11-23): mark shown entries whose named files

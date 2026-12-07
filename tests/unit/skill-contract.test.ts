@@ -136,7 +136,9 @@ const stripComments = (s: string): string =>
   s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
 
 describe("rig-memory skill quotes only what the hooks print", () => {
-  const printed = stripComments(SRC("inject.ts") + SRC("recall.ts") + SRC("pointer.ts"));
+  // v0.6.4 S3 (ADR-0024 D6): the advisory-label registry owns the marker
+  // strings now - the renderers alias them - so the drift check reads it too.
+  const printed = stripComments(SRC("inject.ts") + SRC("recall.ts") + SRC("pointer.ts") + SRC("labels.ts"));
   test("N-C drift: a heading the plugin mentions only in a comment does not pass", () => {
     const fake = `// ## Comment Only Heading\nconst s = "## Real Printed Heading"; // ## Comment Only Heading too`;
     const stripped = stripComments(fake);

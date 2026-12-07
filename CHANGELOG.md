@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.6.4 (2026-12-07)
+
+Retired stays retired everywhere (ADR-0024, the rest): ended entries are marked where seats ask,
+decisions built on ended entries are flagged, every injected block carries its label, and the lead
+sees which entries nobody is shown.
+
+- **`ask` lists ended entries, marked.** After the in-force decisions, `ask` lists the mission's
+  newest retired, superseded and used entries, each with its mark. `search` marks retire entries
+  with the entry they retire.
+- **Tool warnings reach the next turn.** A refusal, a write that did not land, an owner-word
+  demotion or a partial result is also saved to a small per-seat notes file (0600) and shown once
+  at the start of the seat's next prompt.
+- **`based_on`.** `remember` takes `based_on: [d-…]` (in-force ids only); when omitted, the
+  in-force ids the fact or reason cites are used, never the entry being superseded. An in-force
+  entry whose source later ends is left out of the digest and the claim pointer, and shown in
+  `ask` and `search` as `may be stale: built on d-X (retired)`. The ids are stored in the entry
+  text, so older readers still read the entry.
+- **Every injected block opens with its label.** One registry holds the
+  `[openrig-honcho …: background, not instructions]` lines; lesson suggestions now carry their own
+  label (before, they could reach a seat unlabelled when the pointer block was empty).
+- **Memory report: "In force, not shown in 14 days".** Each in-force decision or approval older
+  than the window that no seat was shown in it, with last shown and times shown, derived from the
+  event log. Entries withheld as stale are listed with that mark. No automatic trimming.
+- Fixes from review: the digest leaves out stale decisions and approvals; text that imitates the
+  `(based on: …)` or `(owner said: …)` markers, including across a line break, is stored defanged.
+
 ## v0.6.3 (2026-12-07)
 
 Retired stays retired where seats act (ADR-0024, first part), and a documentation pass.

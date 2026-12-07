@@ -27,6 +27,7 @@ import { pointerLessons } from "../src/lessons.ts";
 import { MARK_MIN_LEFT_MS, changedSince } from "../src/changed.ts";
 import { parseEnvelope } from "../src/envelope.ts";
 import { appendHeld, heldPath } from "../src/held.ts";
+import { clearNotes, renderNotesBlock, takeNotes } from "../src/notes.ts";
 import { createClient } from "../src/honcho.ts";
 // O2/F-G (ADR-0017): the claim-time pointer, moved to THIS synchronous hook
 // (the async writer's stdout cannot reach the turn).
@@ -34,11 +35,11 @@ import { searchSnapshot } from "../src/mcp.ts";
 import { qitemIdFromNudge } from "../src/nudge.ts";
 import {
   POINTER_BUDGET_MS,
-  endedMemory,
   pointerArm,
   pointerBlock,
   pointerItems,
   pointerQuery,
+  withheldMemory,
 } from "../src/pointer.ts";
 import { bindEventFields, errorClassFrom, logConfigProblem, logEvent, modelFromInput } from "../src/log.ts";
 import { normalizeMission, readRigMission, readSeatState, seatStatePath } from "../src/missions.ts";
@@ -145,6 +146,28 @@ function writeSeen(file: string, state: { session: string; ids: string[]; hashes
 /** v0.5.9: the seat's folder for changed-since marks (hook payload cwd). */
 let seatCwd: string = process.cwd();
 
+/** v0.6.4 S1c (ADR-0024 D5): this run's pending tool-notes block ("" =
+ * none) and where the file lives, read once in main before any gate can
+ * exit. Same idiom as seatCwd: this bin runs one prompt and exits. A run
+ * that exits before printing (a gate, a duplicate, garbage stdin, a held
+ * arm) keeps the notes for the next printing run - shown once, never twice. */
+let notesBlock = "";
+let notesCtx: { stateDir: string; workspace: string; peer: string } | null = null;
+
+/** This run's ONE output line, with the notes block composed when pending;
+ * the notes file is cleared once the block went out (shown once). With no
+ * notes pending the bytes are exactly the input text. */
+async function emitContext(text: string): Promise<void> {
+  const out = notesBlock === "" ? text : text === "" ? notesBlock : `${text}\n\n${notesBlock}`;
+  writeHookJson("UserPromptSubmit", out);
+  if (notesCtx !== null) {
+    const ctx = notesCtx;
+    notesBlock = "";
+    notesCtx = null;
+    await clearNotes(ctx.stateDir, ctx.workspace, ctx.peer);
+  }
+}
+
 async function pointerSearchExit(
   c: Config,
   nudgeId: string,
@@ -168,7 +191,7 @@ async function pointerSearchExit(
   const pQuery = pointerQuery(row.querySource);
   if (pQuery === "") {
     if (lessons.count > 0) {
-      writeHookJson("UserPromptSubmit", lessons.text);
+      await emitContext(lessons.text);
       logP({ n_items: 0, ...lessonFields });
       process.exit(0);
     }
@@ -200,7 +223,9 @@ async function pointerSearchExit(
     // count, BEFORE titles, and before the changed-files marks are keyed:
     // the marks ride the FILTERED memory index, which is the index
     // pointerItems sees. search is NOT changed - it is where seats ask.
-    const memories = snap.memories.filter((m) => !endedMemory(String(m.content ?? ""), snap.superseded));
+    // v0.6.4 S2 (ADR-0024 D7): withheldMemory adds the in-force entries
+    // whose based_on source has ended - same rule, same place.
+    const memories = snap.memories.filter((m) => !withheldMemory(String(m.content ?? ""), snap.superseded));
     const count = memories.length + snap.messages.length;
     // V2 (ADR-0019 d2): the title class comes from the array the item came
     // from - conclusions are model products, messages verbatim seat words.
@@ -256,7 +281,7 @@ async function pointerSearchExit(
     }
     const shownList = [...new Set(shownEntries)];
     await recordShown(c.stateDir, c.workspace, session, shownList);
-    writeHookJson("UserPromptSubmit", composed);
+    await emitContext(composed);
     logEvent(c, {
       hook: "recall",
       event: "pointer",
@@ -393,6 +418,20 @@ async function main(): Promise<void> {
     if (!takeOnce(cfg.stateDir, cfg.workspace, "recall", raw)) {
       logEvent(cfg, { hook: "recall", event: "duplicate-run", ok: true, ms: Date.now() - t0 });
       process.exit(0);
+    }
+    // v0.6.4 S1c: the tool notes of earlier turns - local IO only, inside
+    // this hook's budget, never failing the run. Read AFTER the once-guard:
+    // a duplicate copy of the same event must not clear or show them.
+    try {
+      // captured once, before the await: this repo's tsc count treats every
+      // new 'cfg' possibly-null instance as a new error (the baseline already
+      // carries the pre-existing ones); the cast is exact - cfg is assigned
+      // above and the kill-switch paths exited
+      const c0 = cfg as Config;
+      notesBlock = renderNotesBlock(await takeNotes(c0.stateDir, c0.workspace, c0.peer));
+      if (notesBlock !== "") notesCtx = { stateDir: c0.stateDir, workspace: c0.workspace, peer: c0.peer };
+    } catch {
+      notesBlock = "";
     }
     if (!parsed) {
       // garbage stdin: nothing to recall
@@ -748,8 +787,18 @@ async function main(): Promise<void> {
       ...rolloutNote, // C4: rollout read failures, counts only, codex only
     };
     if (view.text === "") {
-      // nothing new to show (or nothing came back): silence
-      logEvent(cfg, { hook: "recall", event: "empty", ok: true, ms: Date.now() - t0, bytes: 0, n_items: 0, ...counts, ...(heldMarker ? { pointer: "held" } : {}) });
+      // v0.6.4 S1c: nothing new from recall, but pending tool notes still owe
+      // the seat their one showing - they print alone, and this run's ONE
+      // event line says "notes" instead of "empty". With no notes pending the
+      // logged event and its bytes stay exactly as before.
+      const nb = notesBlock;
+      if (nb !== "") await emitContext("");
+      logEvent(
+        cfg,
+        nb !== ""
+          ? { hook: "recall", event: "notes", ok: true, ms: Date.now() - t0, bytes: nb.length, n_items: nb.split("\n").length - 1 }
+          : { hook: "recall", event: "empty", ok: true, ms: Date.now() - t0, bytes: 0, n_items: 0, ...counts, ...(heldMarker ? { pointer: "held" } : {}) },
+      );
       process.exit(0);
     }
     // T18b (ADR-0013 decision 2): the deterministic arm. sha256 over the
@@ -767,7 +816,7 @@ async function main(): Promise<void> {
       arm = Number.parseInt(h.slice(0, 8), 16) / 0x1_0000_0000 < holdout ? "held" : "shown";
     }
     if (arm === "shown") {
-      writeHookJson("UserPromptSubmit", view.text);
+      await emitContext(view.text);
     } else {
       // Ruling 15:27Z (option c): the held text goes to the PRIVATE state
       // dir (0600, capped) for eval-use's baseline - never to stdout,

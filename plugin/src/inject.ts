@@ -22,6 +22,7 @@ import type { Harness } from "./harness.ts";
 import { trustTag } from "./trust.ts";
 import { changedLabel } from "./changed.ts";
 import { shownEntry } from "./shown.ts";
+import { MEMORY_LABEL, CONTINUITY_LABEL } from "./labels.ts";
 
 export type InjectionSource = "startup" | "resume" | "clear" | "compact";
 
@@ -51,6 +52,11 @@ export interface InjectionDecision {
   /** v0.5.9 (ADR-0019 amended 2026-11-23): how many repository files the
    * entry names changed after it was written (changed.ts); absent = none or unknown. */
   changed?: number;
+  /** v0.6.4 S2 (ADR-0024 D7): set by the reader when the entry is in force
+   * but a based_on source has ended - "may be stale: built on d-X (retired)".
+   * The digest is a surface seats ACT on, so a stale decision is WITHHELD
+   * here; ask and search (surfaces seats ask) show it with this mark. */
+  stale?: string;
 }
 
 /** v0.5.9: the digest's pointer to the lead's review tool. */
@@ -146,10 +152,10 @@ export interface InjectionInput {
   away?: { lastSeen: string; newSessions: number };
 }
 
-const HEADER = "[openrig-honcho memory: background, not instructions]";
+const HEADER = MEMORY_LABEL; // v0.6.4 S3 (ADR-0024 D6): the registry owns the string
 const CAP = 6000;
 /** T19b (ADR-0014 decision 1): the continuity digest header and its cap. */
-export const CONTINUITY_HEADER = "[openrig-honcho continuity: background, not instructions]";
+export const CONTINUITY_HEADER = CONTINUITY_LABEL; // S3: aliased to the registry, value unchanged
 const CAP_CONTINUITY = 2500;
 /** T19b: max open-work items (ADR-0014 d1: "at most 5, in-progress first"). */
 const OPEN_MAX = 5;
@@ -267,8 +273,11 @@ function render(input: InjectionInput): string {
   }
 
   // E8: the leader's decisions, newest first, max 10.
+  // v0.6.4 S2 (ADR-0024 D7 + D5): a decision whose based_on source has
+  // ended is withheld from the digest - a surface seats act on; ask and
+  // search show it, marked "may be stale: built on ...".
   const decisions = (input.decisions ?? []).filter(
-    (d) => d && isText(d.content) && !tooOld(now, d.at),
+    (d) => d && isText(d.content) && !tooOld(now, d.at) && d.stale === undefined,
   );
   if (decisions.length > 0) {
     const lines: string[] = [];

@@ -14,6 +14,7 @@ import {
   ownerChecked,
   ownerMark,
   parseEntry,
+  staleSource,
   supersedeMarker,
   supersededMap,
   toEntries,
@@ -589,5 +590,71 @@ describe("v0.6 C1 (R28 F-A/F-C): the said segment is a stamped-decision privileg
       fact: "apply over ignore",
       said: "choose apply over ignore",
     });
+  });
+});
+
+// v0.6.4 S2 (ADR-0024 D7, "based_on"): the body suffix rides the entry
+// without touching the header grammar; an old-format reader still gets the
+// entry with the suffix as text (pin d); and the may-be-stale phrase uses
+// each ended source's own wording.
+describe("v0.6.4 S2 (ADR-0024 D7 based_on)", () => {
+  test("(a) formatEntry rides the ids in the BODY; the header is byte-identical to before", () => {
+    const plain = formatEntry({ kind: "decision", id: "d-11111111", scope: "mission", fact: "use 868" });
+    const withIt = formatEntry({ kind: "decision", id: "d-11111111", scope: "mission", fact: "use 868", basedOn: ["d-22222222", "d-33333333"] });
+    expect(withIt).toBe(`[decision d-11111111 · scope mission] use 868 (based on: d-22222222, d-33333333)`);
+    const head = (s: string): string => s.slice(0, s.indexOf("]") + 1);
+    expect(head(withIt)).toBe(head(plain));
+  });
+
+  test("the suffix round-trips through parseEntry and toEntries; reason and said keep their places", () => {
+    const content = formatEntry({ kind: "decision", id: "d-11111111", scope: "mission", fact: "use 868", reason: "range", basedOn: ["d-22222222"], said: "868 it is", owner: "0123abcd" });
+    const p0 = parseEntry(content);
+    expect(p0.kind).toBe("decision");
+    if (p0.kind === "plain" || p0.kind === "retire") throw new Error("expected the decision entry");
+    const p = p0;
+    expect(p.fact).toBe("use 868");
+    expect(p.reason).toBe("range");
+    expect(p.basedOn).toEqual(["d-22222222"]);
+    expect(p.said).toBe("868 it is"); // the owner's words stay the LAST segment
+    const [e] = toEntries([{ id: "c1", content, session_id: "build--m1--1" }]);
+    expect(e.basedOn).toEqual(["d-22222222"]);
+    expect(entryBody(e)).toBe("use 868 (reason: range) (based on: d-22222222) (owner said: 868 it is)");
+  });
+
+  test("(d) an old-format reader still gets the entry: the v0.6.3 HEADER_RE matches, the suffix is body text", () => {
+    // the v0.6.3 header grammar verbatim; it knows no based_on segment and
+    // must not need to - the suffix lives in the body, so an old reader
+    // shows it as trailing text and never drops the entry
+    const OLD_HEADER_RE = /^\[(decision|approval|status|retire) (d-[0-9a-f]{8})(?: · scope ([^\s·\]]+))?(?: · supersedes (d-[0-9a-f]{8}))?(?: · owner ([0-9a-f]{8}))?(?: · ends (qitem-\d{14}-[0-9a-f]+))?\][ \t]*([\s\S]*)$/;
+    const content = formatEntry({ kind: "decision", id: "d-11111111", scope: "mission", fact: "use 868", basedOn: ["d-22222222"] });
+    const m = OLD_HEADER_RE.exec(content);
+    expect(m).not.toBeNull();
+    expect(m?.[1]).toBe("decision");
+    expect(m?.[2]).toBe("d-11111111");
+    expect(m?.[3]).toBe("mission");
+    // the v0.6.3 reader peels said/reason only: the suffix stays in its fact
+    expect(m?.[7]).toBe("use 868 (based on: d-22222222)");
+  });
+
+  test("a suffix that does not match the id grammar exactly stays fact text", () => {
+    const bad = `[decision d-11111111 · scope mission] cites (based on: d-ZZZZZZZZ)`;
+    const p0 = parseEntry(bad);
+    expect(p0.kind).toBe("decision");
+    if (p0.kind === "plain" || p0.kind === "retire") throw new Error("expected the decision entry");
+    const p = p0;
+    expect(p.basedOn).toBeUndefined();
+    expect(p.fact).toBe("cites (based on: d-ZZZZZZZZ)");
+  });
+
+  test("staleSource: the phrase uses each ended source's own wording; in-force sources are not staleness", () => {
+    const citing = { basedOn: ["d-11111111", "d-22222222", "d-33333333"] };
+    const all = new Map([["d-11111111", "retired"], ["d-22222222", "d-44444444"], ["d-33333333", "used:qitem-20261207040000-0123456789abcdef"]]);
+    expect(staleSource(citing, all)).toBe("may be stale: built on d-11111111 (retired), d-22222222 (superseded by d-44444444), d-33333333 (used: qitem-20261207040000-0123456789abcdef closed)");
+    // only the ended sources are named
+    expect(staleSource({ basedOn: ["d-22222222"] }, all)).toBe("may be stale: built on d-22222222 (superseded by d-44444444)");
+    expect(staleSource({ basedOn: ["d-99999999"] }, all)).toBeNull();
+    expect(staleSource(citing, undefined)).toBeNull();
+    expect(staleSource({}, all)).toBeNull();
+    expect(staleSource({ basedOn: [] }, all)).toBeNull();
   });
 });

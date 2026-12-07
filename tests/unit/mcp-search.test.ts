@@ -297,8 +297,10 @@ describe("search tool (T16d)", () => {
       // the in-force entry carries no marker
       expect(text).toContain("run on 915");
       expect(text).not.toContain("run on 915 (");
-      // the retire entry itself stays unmarked (its header says it all)
-      expect(text).not.toContain("stale (");
+      // v0.6.4 S1b (ADR-0024 D5): the retire entry names the entry it retires
+      // - an act on another entry, not a fact in its own right (pin FLIPPED
+      // from "stays unmarked"; the mark is what a reader needs at ask time)
+      expect(text).toContain("stale (retires d-33333333)");
       const ev = h.logLines().find((l) => l.event === "tool:search");
       expect(ev?.n_items).toBe(4);
     } finally {
@@ -366,6 +368,42 @@ describe("search: files changed since (v0.5.9)", () => {
       expect(plain).not.toContain("changed since");
     } finally {
       await fake.stop();
+    }
+  });
+});
+
+// v0.6.4 S2 (ADR-0024 D7): search is a surface seats ask - an in-force hit
+// whose based_on source ended says so, with the source's own ended wording.
+describe("v0.6.4 S2 (ADR-0024 D7 based_on)", () => {
+  const seedPair = (h: { fake: FakeHoncho }, content: string, at: string): void => {
+    h.fake.addConclusion(WS, { content, observer_id: SELF, observed_id: LEDGER_PEER, created_at: at });
+  };
+
+  test("(e) the citing hit carries the may-be-stale mark once its source retired", async () => {
+    const h = await mk({ leader: true });
+    try {
+      seedPair(h, "[decision d-aaaaaaaa · scope mission] source fact", ago(4 * HOUR));
+      seedPair(h, `[decision d-cccccccc · scope mission] cites the source (based on: d-aaaaaaaa)`, ago(3 * HOUR));
+      seedPair(h, "[retire d-aaaaaaaa] gone", ago(HOUR));
+      const text = h.textOf(await h.call({ query: "cites" }));
+      expect(text).toContain("may be stale: built on d-aaaaaaaa (retired)");
+      // the source itself is shown marked retired (T19a behaviour, unchanged)
+      expect(text).toContain("source fact (retired)");
+    } finally {
+      await h.fake.stop();
+    }
+  });
+
+  test("(f) the source still in force: the hit shows plain", async () => {
+    const h = await mk({ leader: true });
+    try {
+      seedPair(h, "[decision d-aaaaaaaa · scope mission] source fact", ago(4 * HOUR));
+      seedPair(h, `[decision d-cccccccc · scope mission] cites the source (based on: d-aaaaaaaa)`, ago(3 * HOUR));
+      const text = h.textOf(await h.call({ query: "cites" }));
+      expect(text).toContain("cites the source");
+      expect(text).not.toContain("may be stale");
+    } finally {
+      await h.fake.stop();
     }
   });
 });

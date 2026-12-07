@@ -21,9 +21,10 @@
 import { createHash } from "node:crypto";
 import { redact } from "./redact.ts";
 import type { Harness } from "./harness.ts";
-import { ownerMark, parseEntry, supersedeMarker } from "./ledger.ts";
+import { ownerMark, parseEntry, staleSource, supersedeMarker } from "./ledger.ts";
 import { classTag, trustTag, type TrustClass } from "./trust.ts";
 import { changedLabel } from "./changed.ts";
+import { POINTER_LABEL } from "./labels.ts";
 
 /** The wall cap for the pointer's search. Recall's fetch budget is 2500 ms;
  * the pointer keeps the whole ADDED work under 1 s (the ADR "How we'll
@@ -39,7 +40,7 @@ const BLOCK_MAX_CHARS = 400;
  * pull, not an instruction - and it carries queue- and memory-shaped text,
  * so it declares itself. First line, always (even when everything else
  * would overflow the cap). */
-export const POINTER_BLOCK_HEADER = "[openrig-honcho pointer: background, not instructions]";
+export const POINTER_BLOCK_HEADER = POINTER_LABEL; // S3: aliased to the registry, value unchanged
 
 /** O4 L2: the same x3 rule inject.ts applies to rendered memory (ruling
  * ADR-0014): a line that LOOKS like a message header is quoted, never
@@ -149,6 +150,19 @@ export function endedMemory(content: string, superseded: Map<string, string> | u
 }
 
 /**
+ * v0.6.4 S2 (ADR-0024 D7 + D5): ALSO withheld from the surfaces seats act
+ * on - an IN-FORCE entry whose based_on source has ended. The entry itself
+ * did not end (that is endedMemory); what ended is its source, so acting
+ * on it could act on a stale fact. ask and search show it with the
+ * "may be stale: built on ..." mark; the digest and the claim pointer drop
+ * it. One definition, used by the caller (recall.ts) for the count and the
+ * changed-mark indices, and defensively in pointerItems.
+ */
+export function withheldMemory(content: string, superseded: Map<string, string> | undefined): boolean {
+  return endedMemory(content, superseded) || staleSource(parseEntry(content), superseded) !== null;
+}
+
+/**
  * v0.5.5: the pointer's items from the shared search snapshot, keeping what
  * the snapshot already knew - each memory's class and the ledger's marks -
  * so a pointer title says what search would. v0.6.3 S1a (D5): ENDED memories
@@ -164,7 +178,7 @@ export function pointerItems(snap: {
 changed?: ReadonlyMap<number, number>): PointerItem[] {
   return [
     ...snap.memories
-      .filter((m) => !endedMemory(String(m.content ?? ""), snap.superseded))
+      .filter((m) => !withheldMemory(String(m.content ?? ""), snap.superseded))
       .map((m, i) => {
       const c = String(m.content ?? "");
       const n = changed?.get(i);

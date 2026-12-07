@@ -11,7 +11,9 @@ import {
   modelFamily,
   outcomeGroups,
   renderReport,
+  shownCounts,
   shownUsed,
+  unshownRows,
   usage,
   usageOf,
   type ReportInput,
@@ -436,5 +438,72 @@ describe("shown against used (B11, ADR-0022 d4)", () => {
       expect(html).toContain("decision:d-0000000d");
       expect(html).not.toMatch(/<script/);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// v0.6.4 S4 (ADR-0024 D4): the trimming measure - shown counts DERIVED from
+// the append-only event log (no new state file), and the report section.
+describe("v0.6.4 S4 (ADR-0024 D4: in force, not shown - derived)", () => {
+  // T(h) counts hours from 2026-11-20T00:00Z; NOW is T(108), so an entry D
+  // days old sits at T(108 - 24*D), and a log line D days old at the same key.
+  const daysAgo = (d: number): number => 108 - 24 * d;
+  const s4 = toEntries([
+    conc(formatEntry({ kind: "decision", id: "d-11111111", scope: "mission", fact: "fifteen days old, never shown" }), daysAgo(15), 1),
+    conc(formatEntry({ kind: "decision", id: "d-22222222", scope: "mission", fact: "thirteen days old" }), daysAgo(13), 2),
+    conc(formatEntry({ kind: "status", id: "d-33333333", scope: "mission", fact: "old status" }), daysAgo(20), 3),
+    conc(formatEntry({ kind: "decision", id: "d-44444444", scope: "mission", fact: "old but shown yesterday" }), daysAgo(20), 4),
+    conc(formatEntry({ kind: "approval", id: "d-77777777", scope: "mission", owner: "0a1b2c3d", fact: "old approval" }), daysAgo(15), 5),
+    conc(formatEntry({ kind: "decision", id: "d-55555555", scope: "mission", fact: "stale source" }), daysAgo(20), 6),
+    conc(formatRetire("d-55555555", "moved on"), daysAgo(19), 7),
+    conc(formatEntry({ kind: "decision", id: "d-66666666", scope: "mission", fact: "cites the source", basedOn: ["d-55555555"] }), daysAgo(18), 8),
+  ]);
+
+  test("the count derives from the log: shown twice in two sessions -> times 2, last shown is the newer", () => {
+    const lines = [
+      line({ hook: "session-start", event: "startup", ts: T(daysAgo(2)), shown: ["decision:d-88888888"] }),
+      line({ hook: "session-start", event: "startup", ts: T(daysAgo(4)), shown: ["decision:d-88888888"] }),
+      // both out of a 7-day window: times stays 0, last still scans the WHOLE log
+      line({ hook: "session-start", event: "startup", ts: T(daysAgo(20)), shown: ["decision:d-99999999"] }),
+      line({ hook: "session-start", event: "startup", ts: T(daysAgo(10)), shown: ["decision:d-99999999"] }),
+      // other kinds never enter the map
+      line({ hook: "stop", event: "sent", ts: T(daysAgo(1)), shown: ["lesson:qitem-20261126033123-b1d597bc0111f573", "conclusion:c-1"] }),
+    ];
+    const c = shownCounts(lines, NOW, 7);
+    expect(c.get("decision:d-88888888")).toEqual({ times: 2, last: Date.parse(T(daysAgo(2))) });
+    expect(c.get("decision:d-99999999")).toEqual({ times: 0, last: Date.parse(T(daysAgo(10))) });
+    expect(c.has("lesson:qitem-20261126033123-b1d597bc0111f573")).toBe(false);
+  });
+
+  test("the 14-day boundary: 13 days not listed, 15 listed, never-shown says never; status and shown-in-window excluded", () => {
+    const lines = [line({ hook: "stop", event: "sent", ts: T(daysAgo(1)), shown: ["decision:d-44444444"] })];
+    const rows = unshownRows(s4, undefined, lines, NOW, 14, false);
+    expect(rows.map((r) => r.id)).toEqual(["d-66666666", "d-11111111", "d-77777777"]);
+    const r15 = rows.find((r) => r.id === "d-11111111");
+    expect(r15?.last).toBeNull();
+    expect(r15?.times).toBe(0);
+    expect(r15?.ageDays).toBe(15);
+    expect(r15?.withheld).toBeNull();
+    // the stale one is listed WITH its mark
+    expect(rows.find((r) => r.id === "d-66666666")?.withheld).toBe("withheld: may be stale");
+    // 13 days is younger than the window; a status is not a decision; the
+    // shown-in-window entry is not this section's subject; the retired source
+    // is not in force
+    for (const id of ["d-22222222", "d-33333333", "d-44444444", "d-55555555"]) {
+      expect(rows.some((r) => r.id === id), id).toBe(false);
+    }
+  });
+
+  test("counts-only shows ids and numbers, no text; the section renders with heading, never and the mark", () => {
+    const rows = unshownRows(s4, undefined, [], NOW, 14, true);
+    for (const r of rows) expect(r.text).toBe("");
+    const html = renderReport(input({ ledger: s4, days: 14, logLines: [], countsOnly: true }));
+    expect(html).toContain("In force, not shown in 14 days");
+    expect(html).toContain("d-11111111");
+    expect(html).not.toContain("fifteen days old");
+    const full = renderReport(input({ ledger: s4, days: 14, logLines: [] }));
+    expect(full).toContain("fifteen days old, never shown");
+    expect(full).toContain("<td>never</td>");
+    expect(full).toContain("withheld: may be stale");
   });
 });
