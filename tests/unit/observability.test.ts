@@ -598,7 +598,9 @@ describe("status: MCP tool + bin (O3)", () => {
     expect(versionAccepted("3.5.99")).toBe(true);
     expect(versionAccepted("3.7.0")).toBe(true);
     expect(versionAccepted("3.7.12")).toBe(true);
-    expect(versionAccepted("3.8.0")).toBe(false);
+    expect(versionAccepted("3.8.0")).toBe(true);
+    expect(versionAccepted("3.8.3")).toBe(true);
+    expect(versionAccepted("3.9.0")).toBe(false);
     expect(versionAccepted("13.6.1")).toBe(false); // a suffix match would accept it (O9)
     expect(versionAccepted("13.5.0")).toBe(false); // the old endsWith("3.5.0") accepted this (O9)
     expect(versionAccepted("3.6")).toBe(false);
@@ -607,7 +609,7 @@ describe("status: MCP tool + bin (O3)", () => {
   });
 
   test("O9: off-line versions report the exact message naming the lines", async () => {
-    for (const [version, accepted] of [["3.8.0", false], ["13.6.1", false], ["fake-3.6.1", true], ["3.7.0", true]] as [string, boolean][]) {
+    for (const [version, accepted] of [["3.9.0", false], ["13.6.1", false], ["3.8.0", true], ["fake-3.6.1", true], ["3.7.0", true]] as [string, boolean][]) {
       const srv = miniServer(version);
       const dir = makeTempDir("obs-collect-");
       try {
@@ -620,7 +622,7 @@ describe("status: MCP tool + bin (O3)", () => {
         expect(st.healthy).toBe(accepted);
         const msg = st.problems.find((p) => p.includes("server version"));
         if (accepted) expect(msg).toBeUndefined();
-        else expect(msg).toBe(`server version ${version} is not a tested version (3.5.x, 3.6.x, 3.7.x)`);
+        else expect(msg).toBe(`server version ${version} is not a tested version (3.5.x, 3.6.x, 3.7.x, 3.8.x)`);
       } finally {
         srv.stop();
       }

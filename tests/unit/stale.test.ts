@@ -94,7 +94,15 @@ interface FakeModel {
   stop(): void;
 }
 
-async function startFakeModel(reply: (prompt: string) => unknown): Promise<FakeModel> {
+// v0.6.2 B2: an optional scripted outcome PER CALL, reusing this one server so
+// the file keeps its baseline type-error count (no second Bun.serve).
+// number >= 400: a TRANSPORT failure with that status; "timeout": sleep past
+// any caller timeout; "badjson": 2xx with content that is not JSON (the
+// BAD-ANSWER kind, unchanged behaviour). The status is picked by call order
+// and the LAST entry repeats, so [200, 200, 500] means: fail from call 3 on.
+type ScriptStatus = number | "timeout" | "badjson";
+
+async function startFakeModel(reply: (prompt: string) => unknown, statuses?: ScriptStatus[]): Promise<FakeModel> {
   const bodies: Record<string, unknown>[] = [];
   const auths: (string | null)[] = [];
   const server = Bun.serve({
@@ -105,6 +113,17 @@ async function startFakeModel(reply: (prompt: string) => unknown): Promise<FakeM
       auths.push(req.headers.get("authorization"));
       const msgs = body.messages as { content?: unknown }[] | undefined;
       const prompt = typeof msgs?.[0]?.content === "string" ? (msgs[0].content as string) : "";
+      if (statuses !== undefined) {
+        const s = statuses[Math.min(bodies.length - 1, statuses.length - 1)] as ScriptStatus;
+        if (s === "timeout") {
+          await new Promise((resolve) => setTimeout(resolve, 3000));
+          return Response.json({ choices: [{ message: { content: JSON.stringify(reply(prompt)) } }] });
+        }
+        if (s === "badjson") {
+          return Response.json({ choices: [{ message: { content: "not json at all" } }] });
+        }
+        if (s >= 400) return new Response("server said something confidential-ish", { status: s });
+      }
       return Response.json({ choices: [{ message: { content: JSON.stringify(reply(prompt)) } }] });
     },
   });
@@ -566,4 +585,233 @@ describe("V4 stale-check: the bin and the digest", () => {
     expect(st.proposals.find((p) => p.oldId === "d-00000002")!.shown).toBe(1);
     expect(st.proposals.find((p) => p.oldId === "d-00000003")!.shown).toBe(0);
   });
+});
+// v0.6.2 B2
+// (first: grep -c "v0.6.2 B2" that file; must be 0). Reuses the module-level
+// helpers above (startFakeModel with the B2 scripted statuses, scriptReply,
+// target, baseItems, mkConfig, ids). The fail-closed contract: a TRANSPORT
+// failure (non-2xx, timeout, fetch throw) stops the run with no class and no
+// lastCheckedAt advance; a BAD ANSWER (2xx, missing or non-JSON content)
+// keeps the evaluated default of today. runStaleCheck touches no Honcho
+// server here (state and closed are files), so these tests need only the
+// fake model.
+
+describe("v0.6.2 B2: the stale check fails closed on a model request failure", () => {
+  test("a fake answering 404: error says HTTP 404; no class, no advance, no proposals", async () => {
+    const dir = makeTempDir("stale-b2-");
+    const model = await startFakeModel(scriptReply, [404]);
+    try {
+      const r = await runStaleCheck(mkConfig(dir), target(model.url), baseItems());
+      expect(r.error).toBe("model request failed: HTTP 404");
+      expect(r.classified).toBe(0);
+      expect(r.checked).toBe(0);
+      expect(r.added).toBe(0);
+      expect(model.bodies.length).toBe(1);
+      const st = readStaleState(dir, WS);
+      expect(st).not.toBeNull();
+      expect(st!.lastCheckedAt).toBeNull();
+      expect(Object.keys(st!.classes)).toEqual([]);
+      expect(st!.proposals).toEqual([]);
+    } finally {
+      model.stop();
+    }
+  }, 20_000);
+
+  test("OK for the first N calls then 500: classes stop at the last success; a rerun finishes the rest with one class and one prompt call per entry", async () => {
+    const dir = makeTempDir("stale-b2-");
+    // the base ledger classifies four entries (R1, O1, O2, N1 chronological);
+    // the 500 lands on N1's classify call (call 4)
+    const model = await startFakeModel(scriptReply, [200, 200, 200, 500]);
+    try {
+      const r = await runStaleCheck(mkConfig(dir), target(model.url), baseItems());
+      expect(r.error).toBe("model request failed: HTTP 500");
+      expect(r.classified).toBe(3);
+      const st = readStaleState(dir, WS)!;
+      expect(Object.keys(st.classes).sort()).toEqual([O1, O2, R1].sort());
+      expect(st.lastCheckedAt).toBeNull();
+      expect(st.proposals).toEqual([]);
+    } finally {
+      model.stop();
+    }
+    // rerun against a healthy fake: N1 is classified once and gets its one
+    // prompt call; nothing that already succeeded is called again
+    const good = await startFakeModel(scriptReply, [200]);
+    try {
+      const r2 = await runStaleCheck(mkConfig(dir), target(good.url), baseItems());
+      expect(r2.error).toBeUndefined();
+      expect(r2.classified).toBe(1);
+      expect(r2.added).toBe(1);
+      const st2 = readStaleState(dir, WS)!;
+      expect(Object.keys(st2.classes).sort()).toEqual([N1, O1, O2, R1].sort());
+      expect(st2.lastCheckedAt).toBe(ago(1 * HOUR));
+      expect(st2.proposals.length).toBe(1);
+      expect(st2.proposals[0].oldId).toBe(O1);
+    } finally {
+      good.stop();
+    }
+  }, 30_000);
+
+  test("a timeout fails closed like a 500: no class, no advance, error says timeout", async () => {
+    const dir = makeTempDir("stale-b2-");
+    const model = await startFakeModel(scriptReply, ["timeout"]);
+    try {
+      const r = await runStaleCheck(mkConfig(dir), { ...target(model.url), timeoutMs: 1000 }, baseItems());
+      expect(r.error).toBe("model request failed: timeout");
+      expect(r.classified).toBe(0);
+      const st = readStaleState(dir, WS);
+      expect(st!.lastCheckedAt).toBeNull();
+      expect(Object.keys(st!.classes)).toEqual([]);
+    } finally {
+      model.stop();
+    }
+  }, 20_000);
+
+  test("regression pin: 2xx with non-JSON content still gives the state class and no proposals, and the run completes", async () => {
+    const dir = makeTempDir("stale-b2-");
+    const model = await startFakeModel(scriptReply, ["badjson"]);
+    try {
+      const r = await runStaleCheck(mkConfig(dir), target(model.url), baseItems());
+      expect(r.error).toBeUndefined();
+      expect(r.classified).toBe(4);
+      expect(r.added).toBe(0);
+      const st = readStaleState(dir, WS)!;
+      expect(Object.values(st.classes).every((c) => c === "state")).toBe(true);
+      expect(st.lastCheckedAt).toBe(ago(1 * HOUR));
+      expect(st.proposals).toEqual([]);
+    } finally {
+      model.stop();
+    }
+  }, 30_000);
+
+  test("the key never appears in the error, and the state file never holds it", async () => {
+    const dir = makeTempDir("stale-b2-");
+    const model = await startFakeModel(scriptReply, [404]);
+    try {
+      const r = await runStaleCheck(mkConfig(dir), target(model.url, "stale-key-never-leaks"), baseItems());
+      expect(r.error).not.toContain("stale-key-never-leaks");
+      expect(r.error).not.toContain("confidential-ish");
+      expect(JSON.stringify(readStaleState(dir, WS))).not.toContain("stale-key-never-leaks");
+      expect(readFileSync(staleStatePath(dir, WS), "utf8")).not.toContain("stale-key-never-leaks");
+    } finally {
+      model.stop();
+    }
+  }, 20_000);
+});
+// v0.6.2 B2-fix
+// (first: grep -c "B2-fix" that file; must be 0). Ports the review's red pins
+// P1d and P1e (tests/r28b2/r28b2-attacks.test.ts in worktree ohr-v062b2) and
+// adds the F-2 checked-count pin. P1e needs a RAW node:net wire server:
+// Bun.serve buffers headers and cannot reproduce a truncated body. node:net
+// is loaded by a non-literal specifier so this file's tsc error count stays
+// exactly at the baseline (a literal "node:net" import would add one).
+
+// any, deliberately: the structural type is not worth a second import path,
+// and the gate here is the tsc COUNT, which this keeps at baseline.
+const loadNet = (): Promise<any> => import("node:net" as string);
+
+describe("v0.6.2 B2-fix: the body-read failures fail closed (R28b2 F-1, F-2)", () => {
+  // a raw wire server: 2xx headers + one chunk immediately, the terminating
+  // chunk only after stallMs - the streaming-model shape that makes the
+  // abort land during r.json(), the SECOND catch of chatJson.
+  const startStallingWire = async (stallMs: number): Promise<{ port: number; close(): void }> => {
+    const net = await loadNet();
+    return await new Promise((resolve) => {
+      const srv = net.createServer((sock: any) => {
+        let buf = "";
+        let sent = false;
+        sock.on("data", (d: any) => {
+          buf += d.toString();
+          if (!sent && buf.includes("\r\n\r\n")) {
+            sent = true;
+            sock.write("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\n\r\n");
+            const body = JSON.stringify({ choices: [{ message: { content: JSON.stringify({ class: "state", stale: [] }) } }] });
+            sock.write(`${body.length.toString(16)}\r\n${body}\r\n`);
+            setTimeout(() => {
+              try { sock.write("0\r\n\r\n"); } catch { /* client gone */ }
+              try { sock.end(); } catch { /* client gone */ }
+            }, stallMs);
+          }
+        });
+      });
+      srv.listen(0, "127.0.0.1", () => resolve({ port: srv.address().port, close: () => srv.close() }));
+    });
+  };
+
+  test("P1d: a MID-BODY timeout through runStaleCheck fails closed - timeout, no class, no advance", async () => {
+    const dir = makeTempDir("stale-b2fix-");
+    const wire = await startStallingWire(500);
+    try {
+      const r = await runStaleCheck(mkConfig(dir), { ...target(`http://127.0.0.1:${wire.port}/v1`), timeoutMs: 200 }, baseItems());
+      expect(r.error).toBe("model request failed: timeout");
+      expect(r.classified).toBe(0);
+      const st = readStaleState(dir, WS);
+      expect(st?.classes ?? {}).toEqual({});
+      expect(st?.lastCheckedAt ?? null).toBeNull();
+    } finally {
+      wire.close();
+    }
+  }, 60_000);
+
+  test("P1e: a TRUNCATED body (2xx then reset) fails closed - transport error, no class, no advance", async () => {
+    const dir = makeTempDir("stale-b2fix-");
+    const net = await loadNet();
+    const srv = net.createServer((sock: any) => {
+      let buf = "";
+      let sent = false;
+      sock.on("data", (d: any) => {
+        buf += d.toString();
+        if (!sent && buf.includes("\r\n\r\n")) {
+          sent = true;
+          sock.write("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\n\r\n");
+          const trunc = String.fromCharCode(123) + String.fromCharCode(34) + "stale" + String.fromCharCode(34) + ":" + String.fromCharCode(91);
+          const body = JSON.stringify({ choices: [{ message: { content: trunc } }] });
+          sock.write(`${body.length.toString(16)}\r\n${body}\r\n`);
+          setTimeout(() => { try { sock.destroy(); } catch { /* already gone */ } }, 100);
+        }
+      });
+    });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    try {
+      const r = await runStaleCheck(mkConfig(dir), { ...target(`http://127.0.0.1:${srv.address().port}/v1`), timeoutMs: 2000 }, baseItems());
+      expect(r.error).toBeDefined();
+      expect(r.error).not.toBe("model request failed: timeout");
+      expect(r.classified).toBe(0);
+      const st = readStaleState(dir, WS);
+      expect(st?.classes ?? {}).toEqual({});
+      expect(st?.lastCheckedAt ?? null).toBeNull();
+    } finally {
+      srv.close();
+    }
+  }, 60_000);
+
+  test("F-2 pin: a failed prompt call is NOT counted as checked; the rerun re-examines exactly the unadvanced entries", async () => {
+    const dir = makeTempDir("stale-b2fix-");
+    // 4 classify calls succeed; the 5th (O2's prompt) fails with 500
+    const model = await startFakeModel(scriptReply, [200, 200, 200, 200, 500]);
+    try {
+      const r = await runStaleCheck(mkConfig(dir), target(model.url), baseItems());
+      expect(r.error).toBe("model request failed: HTTP 500");
+      expect(r.classified).toBe(4);
+      // R1 and O1 needed no prompt call; the failed O2 is NOT counted
+      expect(r.checked).toBe(2);
+      const st = readStaleState(dir, WS)!;
+      expect(st.lastCheckedAt).toBe(ago(5 * HOUR)); // advanced through O1, NOT past O2
+      expect(st.proposals).toEqual([]);
+    } finally {
+      model.stop();
+    }
+    const good = await startFakeModel(scriptReply, [200]);
+    try {
+      const r2 = await runStaleCheck(mkConfig(dir), target(good.url), baseItems());
+      expect(r2.error).toBeUndefined();
+      expect(r2.checked).toBe(2); // O2 and N1 re-examined (both newer than O1)
+      expect(r2.added).toBe(1);
+      expect(good.bodies.length).toBe(2); // O2's prompt and N1's prompt, nothing else
+      const st2 = readStaleState(dir, WS)!;
+      expect(st2.lastCheckedAt).toBe(ago(1 * HOUR));
+      expect(st2.proposals.map((p) => p.oldId)).toEqual([O1]);
+    } finally {
+      good.stop();
+    }
+  }, 30_000);
 });

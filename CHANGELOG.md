@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.6.2 (2026-12-07)
+
+Honcho 3.8 support, and the stale check no longer loses entries when its model is unreachable.
+
+- **3.8.x is a tested server line.** `status` accepts 3.5.x through 3.8.x. The owner approved
+  the openrig server's move to 3.8.0. A diff of Honcho 3.7.0 against 3.8.0 found no change to
+  any route the plugin uses. List totals can now be bounds (`total_kind`), but the first page
+  still counts exactly and later pages never end a walk early, so ledger reads and report counts
+  are unchanged.
+- **The stale check fails closed.** On 2026-12-06 production renamed the stale check's model,
+  and its requests began to get HTTP 404. Before this release, any failed model request (no
+  connection, a timeout, a non-2xx status, or a reset while the answer was being read) counted
+  as "no answer". The entry was filed as state, nothing was proposed, and the run still marked
+  the entry checked, so those entries were never checked again and the counts looked normal.
+  Now the run stops at the first failed request, keeps everything before it, and exits 1 with
+  `model request failed: HTTP <status>`, `timeout` or `transport error` (never the key or the
+  server's text). It posts no `--notify` row. The next run resumes at that entry. A 2xx answer
+  that is not valid JSON keeps the evaluated default, as before.
+
 ## v0.6.1 (2026-12-03)
 
 Honcho 3.7 support. The openrig Honcho server moved to 3.7.0 on 2026-12-02 (owner request), and

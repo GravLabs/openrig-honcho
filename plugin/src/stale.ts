@@ -179,12 +179,19 @@ export interface ModelTarget {
   timeoutMs: number;
 }
 
-/** One chat completion answering with a JSON object; null on ANY failure
- * (transport, timeout, non-2xx, non-JSON): an unparsable answer counts as
- * no proposal / the "state" class default, exactly as evaluated. */
-async function chatJson(t: ModelTarget, prompt: string, cap: number): Promise<unknown> {
+/** v0.6.2 B2: the TWO failure kinds of one model call, split on purpose.
+ * A TRANSPORT failure - fetch threw, a timeout, or a non-2xx status - makes
+ * the run fail CLOSED (runStaleCheck stops, no class, no lastCheckedAt
+ * advance). The message names only the failure kind and the status: never
+ * the key, the request body or the server's response text.
+ * A BAD ANSWER - 2xx but the content is missing or not JSON - keeps the
+ * v0.5-era behaviour exactly: null, so no proposal / the "state" default. */
+type ChatJsonResult = { ok: true; value: unknown } | { ok: false; error: string };
+
+async function chatJson(t: ModelTarget, prompt: string, cap: number): Promise<ChatJsonResult> {
+  let r: Response;
   try {
-    const r = await fetch(`${t.url.replace(/\/+$/, "")}/chat/completions`, {
+    r = await fetch(`${t.url.replace(/\/+$/, "")}/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${t.key}` },
       body: JSON.stringify({
@@ -197,14 +204,28 @@ async function chatJson(t: ModelTarget, prompt: string, cap: number): Promise<un
       }),
       signal: AbortSignal.timeout(t.timeoutMs),
     });
-    if (!r.ok) return null;
+  } catch (err) {
+    return { ok: false, error: isTimeout(err) ? "model request failed: timeout" : "model request failed: transport error" };
+  }
+  if (!r.ok) return { ok: false, error: `model request failed: HTTP ${r.status}` };
+  try {
     const j = (await r.json()) as { choices?: { message?: { content?: unknown } }[] };
     const content = j.choices?.[0]?.message?.content;
-    if (typeof content !== "string") return null;
-    return JSON.parse(content) as unknown;
-  } catch {
-    return null;
+    if (typeof content !== "string") return { ok: true, value: null };
+    return { ok: true, value: JSON.parse(content) as unknown };
+  } catch (err) {
+    // R28b2 F-1: a BAD ANSWER is exactly a parse error - a SyntaxError, from
+    // JSON.parse or from r.json() on malformed content, keeps the evaluated
+    // default. A timeout or a connection reset DURING the body read is not a
+    // parse error: it is a TRANSPORT failure and fails closed like every
+    // other transport kind, instead of advancing the run.
+    if (err instanceof SyntaxError) return { ok: true, value: null };
+    return { ok: false, error: isTimeout(err) ? "model request failed: timeout" : "model request failed: transport error" };
   }
+}
+
+function isTimeout(err: unknown): boolean {
+  return err instanceof Error && (err.name === "TimeoutError" || /aborted/i.test(err.message));
 }
 
 // ------------------------------------------------------------------ the run
@@ -256,8 +277,16 @@ export async function runStaleCheck(
     // R21 F-R1: a used approval is never a candidate, so it needs no class
     if (usedApproval(e, closed)) continue;
     const t0 = Date.now();
-    const j = await chatJson(target, fillClassify(fmtEntry(e)), 50);
+    const res = await chatJson(target, fillClassify(fmtEntry(e)), 50);
     ms += Date.now() - t0;
+    if (!res.ok) {
+      // FAIL CLOSED (v0.6.2 B2): save only what succeeded before this entry
+      // so the rerun resumes exactly here; never write this entry's class,
+      // never advance lastCheckedAt past it.
+      writeStaleState(config.stateDir, config.workspace, state);
+      return { classified, checked, added, modelSeconds: Math.round(ms / 100) / 10, error: res.error };
+    }
+    const j = res.value;
     state.classes[e.id] = j !== null && typeof j === "object" && (j as Record<string, unknown>).class === "rule" ? "rule" : "state";
     classified++;
   }
@@ -271,11 +300,19 @@ export async function runStaleCheck(
     const cands = inForce.filter(
       (o) => o.id !== e.id && o.at < e.at && (state.classes[o.id] ?? "state") === "state",
     );
-    checked++;
     if (cands.length > 0) {
       const t0 = Date.now();
-      const j = await chatJson(target, fillPrompt(fmtEntry(e), cands.map(fmtEntry).join("\n")), 1200);
+      const res = await chatJson(target, fillPrompt(fmtEntry(e), cands.map(fmtEntry).join("\n")), 1200);
       ms += Date.now() - t0;
+      if (!res.ok) {
+        // FAIL CLOSED (v0.6.2 B2): this entry stays UNCHECKED - lastCheckedAt
+        // is not advanced past it - and the saved state keeps every entry and
+        // proposal from the successful calls before it. R28b2 F-2: the failed
+        // entry is also NOT counted in checked (the count below runs after).
+        writeStaleState(config.stateDir, config.workspace, state);
+        return { classified, checked, added, modelSeconds: Math.round(ms / 100) / 10, error: res.error };
+      }
+      const j = res.value;
       const stale = j !== null && typeof j === "object" ? (j as Record<string, unknown>).stale : undefined;
       if (Array.isArray(stale)) {
         const candIds = new Set(cands.map((o) => o.id));
@@ -296,6 +333,9 @@ export async function runStaleCheck(
         }
       }
     }
+    // R28b2 F-2: counted only after the entry's call succeeded (or after
+    // learning it needs no call) - a failed run never counts the failed one.
+    checked++;
     state.lastCheckedAt = e.at; // resumable: a stop mid-run rechecks from here
     writeStaleState(config.stateDir, config.workspace, state);
   }
