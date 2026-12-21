@@ -25,7 +25,7 @@ How to install, run and look after the plugin. For what it is, start with the
 - **[Bun](https://bun.sh)** on every seat's PATH. The plugin has no other
   dependencies.
 - **OpenRig** 0.7.2 or later, with **Claude Code** or **Codex** seats. Codex
-  seats need Codex 0.167 or later; see "Codex seats" below.
+  seats need Codex 0.167 or later (checked live on 0.167.0 and 0.179.0); see "Codex seats" below.
 - All seats of one rig on one host. The plugin keeps a little state on local
   disk.
 
@@ -44,7 +44,7 @@ reuses what was copied then. So:
 Either way, start by copying the plugin from a release tag:
 
 ```bash
-git clone --depth 1 --branch v0.6.4 https://github.com/GravLabs/openrig-honcho
+git clone --depth 1 --branch v0.6.5 https://github.com/GravLabs/openrig-honcho
 cp -r openrig-honcho/plugin <your-rig>/plugins/openrig-honcho
 ```
 
@@ -351,7 +351,9 @@ Fields beside the event:
 - **`user-prompt`, peer messages:** `verify` is `verified` (the OpenRig daemon
   delivered exactly this text from that sender), `unverified` (the daemon
   answered but has no such delivery, e.g. a hand-typed `From:` line) or
-  `unchecked` (the daemon was not reachable).
+  `unchecked` (the daemon was not reachable). When the first lookup finds no
+  delivery, the hook waits a second and looks once more; `verify_retry` is
+  then `hit` or `miss`.
 - **`recall`:** `n_items` and `bytes` when a block is shown, plus
   `considered`, `dropped_context`, `dropped_dup`, `dropped_trivia` and
   `query_chars`.
@@ -367,6 +369,9 @@ Fields beside the event:
   instead, where `pointer_skip` said why none was shown (`unverified`,
   `not_for_seat`); those old lines still read correctly.
 - **`mcp`:** the seat's session and, when it has one, its current queue item.
+- **Tool warnings:** `noted: 1` on an `mcp` line means the call saved a warning
+  for the seat's next prompt. `notes: <count>` on a `recall` line means that
+  many were printed.
 
 `status` (the tool, or `bin/status.ts --json`) exits 1 when something is wrong:
 - the server is unreachable;

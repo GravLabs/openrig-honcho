@@ -97,6 +97,19 @@ export interface LogEvent {
   query_chars?: number;
   partial?: number;
   /**
+   * v0.6.5 B (ADR-0026 d2): the COUNT of note lines this run printed on the
+   * seat's next prompt - counts only, never text. Present ONLY on a run that
+   * printed notes, so old lines stay byte-identical. May ride through
+   * bindEventFields (the recall run's one line, like model).
+   */
+  notes?: number;
+  /**
+   * v0.6.5 B (ADR-0026 d2): 1 on a tool's event line when that call saved a
+   * next-turn note - the pair to `notes`, so the two-week check reads "saved"
+   * and "arrived" from the same log. Counts only, never text.
+   */
+  noted?: number;
+  /**
    * C2c (ADR-0016, review F4): run-level flags, usually applied through
    * bindEventFields so they land on every line the run writes (O1: a
    * separate harness-unknown EVENT would be a second line).
@@ -133,6 +146,13 @@ export interface LogEvent {
    * (self to self, exact body, delivered now) backs it: a self-scheduled wake.
    */
   verify?: "verified" | "unverified" | "unchecked" | "self";
+  /**
+   * ADR-0026 d3 (v0.6.5 slice C): the sender-lookup retry result on the
+   * run's single event - "hit" when the second lookup matched, "miss" when
+   * it did not. Absent when no retry ran (the first lookup matched or
+   * failed), so old lines stay byte-identical.
+   */
+  verify_retry?: "hit" | "miss";
   /**
    * T19b (ADR-0014 decision 1): the continuity digest ran at this start -
    * the moment it is for, plus per-part COUNTS (X1: never content, never
@@ -196,8 +216,8 @@ export function errorClassFrom(kind: string, status?: number): string {
  * process logs - including the ones library code emits - carries the field.
  * Merging, never replacing; a process binds at most twice.
  */
-const boundFields: Partial<Pick<LogEvent, "harness_unknown" | "no_turn_id" | "model" | "used" | "cited" | "acted">> = {};
-export function bindEventFields(fields: Partial<Pick<LogEvent, "harness_unknown" | "no_turn_id" | "model" | "used" | "cited" | "acted">>): void {
+const boundFields: Partial<Pick<LogEvent, "harness_unknown" | "no_turn_id" | "model" | "used" | "cited" | "acted" | "notes">> = {};
+export function bindEventFields(fields: Partial<Pick<LogEvent, "harness_unknown" | "no_turn_id" | "model" | "used" | "cited" | "acted" | "notes">>): void {
   for (const [k, v] of Object.entries(fields)) {
     if (v !== undefined) (boundFields as Record<string, number | string>)[k] = v;
   }
@@ -259,6 +279,11 @@ export function logEvent(config: LogTarget, e: LogEvent): void {
     if (e.dropped_small !== undefined) line.dropped_small = e.dropped_small;
     if (e.query_chars !== undefined) line.query_chars = e.query_chars;
     if (e.partial !== undefined) line.partial = e.partial;
+    // v0.6.5 B (ADR-0026 d2): the notes count rides the run's one line
+    // through the bind; noted rides its own tool line. Counts only.
+    const notesCount = e.notes ?? boundFields.notes;
+    if (notesCount !== undefined) line.notes = notesCount;
+    if (e.noted !== undefined) line.noted = e.noted;
     const harnessUnknown = e.harness_unknown ?? boundFields.harness_unknown;
     if (harnessUnknown !== undefined) line.harness_unknown = harnessUnknown;
     const noTurnId = e.no_turn_id ?? boundFields.no_turn_id;
@@ -269,6 +294,7 @@ export function logEvent(config: LogTarget, e: LogEvent): void {
     if (e.arm !== undefined) line.arm = e.arm;
     if (e.routine !== undefined) line.routine = e.routine;
     if (e.verify !== undefined) line.verify = e.verify;
+    if (e.verify_retry !== undefined) line.verify_retry = e.verify_retry;
     if (e.moment !== undefined) line.moment = e.moment;
     if (e.n_open !== undefined) line.n_open = e.n_open;
     if (e.n_decisions !== undefined) line.n_decisions = e.n_decisions;

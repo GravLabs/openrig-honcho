@@ -205,6 +205,7 @@ describe("T26: a partial pair read signals, never looks complete", () => {
     const pair = await fetchLedgerPair(client, LEADER);
     expect(pair.items.length).toBe(100); // keep what was read (newest first)
     expect(pair.capped).toBe(true); // the old silent complete is the bug
+    expect(pair.failed).toBeUndefined(); // a LATER page failing is capped, not failed (v0.6.5 d1)
     expect(pair.total).toBe(250);
     let cap: number | undefined;
     await fetchMissionDecisions(client, LEADER, "sensor", (t) => { cap = t; });
@@ -231,10 +232,12 @@ describe("T26: a partial pair read signals, never looks complete", () => {
     expect(got.some((d) => d.content === "LIVE-PAST-100")).toBe(true); // past entry 100 survives
   });
 
-  test("a failed FIRST page stays the ruled silent empty read", async () => {
+  test("a failed FIRST page stays the ruled silent empty read, now saying failed", async () => {
     const client = stubPair({ 1: "fail" });
     const pair = await fetchLedgerPair(client, LEADER);
-    expect(pair).toEqual({ items: [], capped: false, total: 0 });
+    // v0.6.5 (ADR-0026 d1): the empty read is unchanged for other callers,
+    // but it must be DISTINGUISHABLE - the search marks line needs it
+    expect(pair).toEqual({ items: [], capped: false, total: 0, failed: true });
     let called = false;
     await fetchMissionDecisions(client, LEADER, "sensor", () => { called = true; });
     expect(called).toBe(false); // never a throw, never a cap signal
@@ -244,6 +247,7 @@ describe("T26: a partial pair read signals, never looks complete", () => {
     const client = stubPair({ 1: { items: fill(0, 12), total: 12 } });
     const pair = await fetchLedgerPair(client, LEADER);
     expect(pair.capped).toBe(false);
+    expect(pair.failed).toBeUndefined();
     expect(pair.total).toBe(12);
     let called = false;
     await fetchMissionDecisions(client, LEADER, "sensor", () => { called = true; });

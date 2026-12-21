@@ -160,12 +160,54 @@ let notesCtx: { stateDir: string; workspace: string; peer: string } | null = nul
 async function emitContext(text: string): Promise<void> {
   const out = notesBlock === "" ? text : text === "" ? notesBlock : `${text}\n\n${notesBlock}`;
   writeHookJson("UserPromptSubmit", out);
+  // v0.6.5 B (ADR-0026 d2): a run that printed notes carries their COUNT on
+  // its ONE event line - bound AFTER the write (fix 1: a failed print must
+  // not leave the count claiming a print that failed), and every printing
+  // path logs after this point, so the bind always lands on the single line
+  if (notesBlock !== "" && notesCtx !== null) {
+    bindEventFields({ notes: notesBlock.split("\n").length - 1 });
+  }
+  // the clear runs only after a successful write: a synchronous write
+  // failure leaves the aside intact and the notes owed (fix 1)
   if (notesCtx !== null) {
     const ctx = notesCtx;
     notesBlock = "";
     notesCtx = null;
     await clearNotes(ctx.stateDir, ctx.workspace, ctx.peer);
   }
+}
+
+/** v0.6.5 B (ADR-0026 d2): the ONE shared exit every path after takeNotes
+ * goes through - pending notes print on ANY prompt (labelled, once, the
+ * aside cleared), then the run's ONE event line is written with everything
+ * the run knows. With no notes pending the stdout and the event line are
+ * exactly today's (done-when 2). The ONE exception is unparseable stdin
+ * (printNotes:false): its notes stay in the aside for the next printing run
+ * (done-when 3). Never two JSON outputs: emitContext clears the block, so a
+ * run that already printed composes nothing here (done-when 5). */
+async function finishRun(logOnce: () => void, opts: { printNotes?: boolean } = {}): Promise<void> {
+  // v0.6.5 B fix 1 (architect 17:17Z): finishRun NEVER throws. A failed
+  // print keeps the notes owed (emitContext clears only after a successful
+  // write, so the aside survives a synchronous failure); a failed log is
+  // swallowed; process.exit(0) is ALWAYS reached - the hook can never end
+  // in an unhandled rejection from a second throw inside the main catch.
+  if (opts.printNotes !== false && notesBlock !== "" && notesCtx !== null) {
+    try {
+      await emitContext("");
+    } catch {
+      // the print failed: the run still exits clean, notes stay owed
+    }
+  }
+  try {
+    logOnce();
+  } catch {
+    // the event line is a bonus; the run still exits 0, silently
+  }
+  // Promise<void>, not Promise<never>: with 'process' unresolved (the repo's
+  // missing-node-types noise class) tsc cannot prove the exit, and a never
+  // return with a reachable end point is itself a new baseline instance. At
+  // runtime this ALWAYS exits - callers never continue past it.
+  process.exit(0);
 }
 
 async function pointerSearchExit(
@@ -192,18 +234,18 @@ async function pointerSearchExit(
   if (pQuery === "") {
     if (lessons.count > 0) {
       await emitContext(lessons.text);
-      logP({ n_items: 0, ...lessonFields });
-      process.exit(0);
+      // v0.6.5 B: the shared exit - notes pending still print (the lessons
+      // emit above already composed them; finishRun then only logs)
+      await finishRun(() => logP({ n_items: 0, ...lessonFields }));
     }
-    logP({});
-    process.exit(0);
+    await finishRun(() => logP({}));
   }
   const rem = POINTER_BUDGET_MS - (Date.now() - tN);
   if (rem <= 50) {
     // the row fetch already spent the wall: silence, never a delay
-    // past the budget (the reviewer's exit-wall pin).
-    logP({ error_class: "timeout" });
-    process.exit(0);
+    // past the budget (the reviewer's exit-wall pin). v0.6.5 B: pending
+    // notes still print on this exit too.
+    await finishRun(() => logP({ error_class: "timeout" }));
   }
   try {
     const pClient = createClient({
@@ -214,8 +256,9 @@ async function pointerSearchExit(
     });
     const snap = await searchSnapshot(pClient, c, pQuery, undefined, rem, false);
     if (snap.unfinished === snap.total) {
-      logP({ ...(snap.wallHit ? { error_class: "timeout" } : {}) });
-      process.exit(0);
+      // v0.6.5 B: the shared exit - pending notes still print (pointer-
+      // silent), then this run's one line.
+      await finishRun(() => logP({ ...(snap.wallHit ? { error_class: "timeout" } : {}) }));
     }
     // v0.6.3 S1a (ADR-0024 D5): the pointer is a surface seats ACT on - ended
     // memories (retired, superseded, used-with-closed-row through the
@@ -244,14 +287,27 @@ async function pointerSearchExit(
       for (const [k, v] of marks) changed.set(Number(k), v);
     }
     const items = pointerItems({ ...snap, memories }, changed);
-    const text = pointerBlock(pQuery, count, items, harness);
+    // A2 (ADR-0026 d1): the marks state rides into the block - pointerBlock
+    // adds the ended-entries line ONLY when a decision/approval title
+    // actually makes it in; marks ok, no leader (undefined) or no such title
+    // leaves the block byte-identical. The architect's note (17:57Z): the
+    // line belongs in the block itself, before emitContext - not in the
+    // lessons compose and not as a second emit.
+    const text = pointerBlock(
+      pQuery,
+      count,
+      items,
+      harness,
+      snap.marksState !== undefined && snap.marksState !== "ok",
+    );
     // V5: the lesson lines ride beside the block (or alone when the block
     // is empty - the DECISION in the header). With no lessons the bytes and
     // the event line are today's, byte for byte.
     const composed = [text, lessons.text].filter((s) => s !== "").join("\n");
     if (composed === "") {
-      logP({ n_items: count, ...lessonFields });
-      process.exit(0);
+      // v0.6.5 B: the shared exit - pending notes still print (pointer-
+      // silent), then this run's one line.
+      await finishRun(() => logP({ n_items: count, ...lessonFields }));
     }
     // B10 (ADR-0022 d3, amended after review R27): the ids this pointer
     // showed - the ids of items whose title made it into the block. The
@@ -282,21 +338,28 @@ async function pointerSearchExit(
     const shownList = [...new Set(shownEntries)];
     await recordShown(c.stateDir, c.workspace, session, shownList);
     await emitContext(composed);
-    logEvent(c, {
-      hook: "recall",
-      event: "pointer",
-      ok: true,
-      ms: Date.now() - t0,
-      pointer: text !== "" ? "shown" : "none",
-      n_items: count,
-      qitem: nudgeId,
-      ...lessonFields,
-      ...(shownList.length > 0 ? { shown: shownList } : {}),
+    // v0.6.5 B: the shared exit (the emit above already composed and
+    // cleared any pending notes - finishRun then only logs)
+    await finishRun(() => {
+      logEvent(c, {
+        hook: "recall",
+        event: "pointer",
+        ok: true,
+        ms: Date.now() - t0,
+        pointer: text !== "" ? "shown" : "none",
+        n_items: count,
+        qitem: nudgeId,
+        ...lessonFields,
+        ...(shownList.length > 0 ? { shown: shownList } : {}),
+      });
     });
-    process.exit(0);
   } catch {
-    logP({ error_class: "other", ...lessonFields });
-    if (silentExit) process.exit(0);
+    const fields = { error_class: "other", ...lessonFields };
+    // v0.6.5 B: the silent (skip-path) exit goes through the shared path -
+    // pending notes still print; the peer join logs and RETURNS so ordinary
+    // recall still renders (its notes print at a later exit, never lost).
+    if (silentExit) await finishRun(() => logP(fields));
+    else logP(fields);
   }
 }
 
@@ -383,6 +446,11 @@ async function main(): Promise<void> {
       process.exit(0);
     }
     cfg = loaded;
+    // v0.6.5 B (ADR-0026 d2): one const capture for the finishRun closures
+    // below - the narrowing does not flow into a closure, and tsc counts
+    // each new possibly-null cfg instance as a new error (the file's cast
+    // idiom, same as c0 below).
+    const cMain = cfg as Config;
     // T15a (ADR-0010 decision 2): the once-guard - a duplicate copy of this
     // event (two installs, byte-identical stdin) leaves silently. The
     // HONCHO_RECALL flag and the kill switch above are checked first: off
@@ -434,9 +502,13 @@ async function main(): Promise<void> {
       notesBlock = "";
     }
     if (!parsed) {
-      // garbage stdin: nothing to recall
-      logEvent(cfg, { hook: "recall", event: "error", ok: false, ms: Date.now() - t0, bytes: 0, n_items: 0, error_class: "parse" });
-      process.exit(0);
+      // garbage stdin: nothing to recall. v0.6.5 B (done-when 3): this exit
+      // does NOT print - the taken notes stay in the aside for the next
+      // printing run (neither printed nor lost).
+      await finishRun(
+        () => logEvent(cMain, { hook: "recall", event: "error", ok: false, ms: Date.now() - t0, bytes: 0, n_items: 0, error_class: "parse" }),
+        { printNotes: false },
+      );
     }
     const sender = recallSender(attr, cfg.peer);
     // F-K (O8, R17) + F-G (O6, R15 Part 2, architect ruling 08:18Z).
@@ -566,19 +638,22 @@ async function main(): Promise<void> {
           }
         }
       }
-      logEvent(cfg, {
-        hook: "recall",
-        event: skipEvent,
-        ok: true,
-        ms: Date.now() - t0,
-        ...(heldSkip ? { pointer: "held" } : {}),
+      // v0.6.5 B: the shared exit - pending notes print on this skip too
+      // (owner / other-rig / automation / pointer-held prompts)
+      await finishRun(() => {
+        logEvent(c, {
+          hook: "recall",
+          event: skipEvent,
+          ok: true,
+          ms: Date.now() - t0,
+          ...(heldSkip ? { pointer: "held" } : {}),
+        });
       });
-      process.exit(0);
     }
     if (attr.kind === "peer" && isTerseBody(attr.content)) {
       // ADR-0011 decision 4: an acknowledgement body has nothing to search.
-      logEvent(cfg, { hook: "recall", event: "terse", ok: true, ms: Date.now() - t0 });
-      process.exit(0);
+      // v0.6.5 B: the shared exit - pending notes still print.
+      await finishRun(() => logEvent(cMain, { hook: "recall", event: "terse", ok: true, ms: Date.now() - t0 }));
     }
     const query = recallQueryText(attr.content);
     const queryChars = query.length;
@@ -718,14 +793,16 @@ async function main(): Promise<void> {
     );
     if (wallHit && finished.length === 0) {
       // the abandoned requests die with this process (session-start.ts note)
-      logEvent(cfg, { hook: "recall", event: "timeout", ok: false, ms: Date.now() - t0, bytes: 0, n_items: 0, error_class: "timeout", query_chars: queryChars, partial: pairs.length, ...(heldMarker ? { pointer: "held" } : {}) });
-      process.exit(0);
+      // v0.6.5 B: the shared exit - pending notes still print (recall-
+      // failure), then this run's one line.
+      await finishRun(() => logEvent(cMain, { hook: "recall", event: "timeout", ok: false, ms: Date.now() - t0, bytes: 0, n_items: 0, error_class: "timeout", query_chars: queryChars, partial: pairs.length, ...(heldMarker ? { pointer: "held" } : {}) }));
     }
     const failed = finished.find((r) => !r.ok);
     if (!wallHit && failed !== undefined && finished.every((r) => !r.ok)) {
       // all three answered, all failed: the error event (ADR-0011
       // decision 1). O1/X1: class only, never the error string
-      logEvent(cfg, {
+      // v0.6.5 B: the shared exit - pending notes still print.
+      await finishRun(() => logEvent(cMain, {
         hook: "recall",
         event: "error",
         ok: false,
@@ -734,8 +811,7 @@ async function main(): Promise<void> {
         n_items: 0,
         error_class: errorClassFrom(failed.kind, failed.status),
         query_chars: queryChars,
-      });
-      process.exit(0);
+      }));
     }
     // some finished (or all answered, some failed): render from what is
     // here; unfinished and failed are only counted (T16g rule).
@@ -791,15 +867,17 @@ async function main(): Promise<void> {
       // the seat their one showing - they print alone, and this run's ONE
       // event line says "notes" instead of "empty". With no notes pending the
       // logged event and its bytes stay exactly as before.
+      // v0.6.5 B: the shared exit prints them (and binds the count on this
+      // run's one line); the nb capture keeps the bytes field as today's.
       const nb = notesBlock;
-      if (nb !== "") await emitContext("");
-      logEvent(
-        cfg,
-        nb !== ""
-          ? { hook: "recall", event: "notes", ok: true, ms: Date.now() - t0, bytes: nb.length, n_items: nb.split("\n").length - 1 }
-          : { hook: "recall", event: "empty", ok: true, ms: Date.now() - t0, bytes: 0, n_items: 0, ...counts, ...(heldMarker ? { pointer: "held" } : {}) },
+      await finishRun(() =>
+        logEvent(
+          cMain,
+          nb !== ""
+            ? { hook: "recall", event: "notes", ok: true, ms: Date.now() - t0, bytes: nb.length, n_items: nb.split("\n").length - 1 }
+            : { hook: "recall", event: "empty", ok: true, ms: Date.now() - t0, bytes: 0, n_items: 0, ...counts, ...(heldMarker ? { pointer: "held" } : {}) },
+        ),
       );
-      process.exit(0);
     }
     // T18b (ADR-0013 decision 2): the deterministic arm. sha256 over the
     // Claude session id and the raw prompt, mapped to [0,1) via the first
@@ -852,25 +930,32 @@ async function main(): Promise<void> {
     }
     const injectedList = [...injectedShown];
     await recordShown(cfg.stateDir, cfg.workspace, session, injectedList);
-    logEvent(cfg, {
-      hook: "recall",
-      event: "injected",
-      ok: true,
-      ms: Date.now() - t0,
-      bytes: Buffer.byteLength(view.text),
-      n_items: view.ids.length,
-      ...counts,
-      ...(holdout > 0 ? { arm } : {}),
-      ...(heldMarker ? { pointer: "held" } : {}),
-      ...(injectedList.length > 0 ? { shown: injectedList } : {}),
+    // v0.6.5 B: the shared exit - a held-arm run prints its pending notes
+    // here (the shown arm already composed them above), then its ONE line.
+    await finishRun(() => {
+      logEvent(cMain, {
+        hook: "recall",
+        event: "injected",
+        ok: true,
+        ms: Date.now() - t0,
+        bytes: Buffer.byteLength(view.text),
+        n_items: view.ids.length,
+        ...counts,
+        ...(holdout > 0 ? { arm } : {}),
+        ...(heldMarker ? { pointer: "held" } : {}),
+        ...(injectedList.length > 0 ? { shown: injectedList } : {}),
+      });
     });
   } catch {
-    if (cfg !== null) {
-      logEvent(cfg, { hook: "recall", event: "error", ok: false, ms: Date.now() - t0, bytes: 0, n_items: 0, error_class: "other" });
-    }
-    // degrade to nothing (ADR-0001): never stderr, never a nonzero exit
+    // v0.6.5 B: even a crashed run prints its pending notes (once, labelled)
+    // before its error line; degrade to nothing beyond that (ADR-0001):
+    // never stderr, never a nonzero exit
+    await finishRun(() => {
+      if (cfg !== null) {
+        logEvent(cfg, { hook: "recall", event: "error", ok: false, ms: Date.now() - t0, bytes: 0, n_items: 0, error_class: "other" });
+      }
+    });
   }
-  process.exit(0);
 }
 
 void main();

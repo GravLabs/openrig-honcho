@@ -61,7 +61,9 @@ const mkW = async (daemonOpts: FakeDaemonOpts | "none" = "none", configOver: Par
     sessionName: SESSION,
     ...configOver,
   };
-  const deps: WriterDeps = { client, now: () => FIXED_TS };
+  // ADR-0026 d3 (slice C): the retry wait is injectable - no test in this
+  // file ever sleeps for the 1 s (done-when 4).
+  const deps: WriterDeps = { client, now: () => FIXED_TS, wait: async () => {} };
   const cleanup = () => {
     daemon?.close();
     rmSync(dir, { recursive: true, force: true });
@@ -305,14 +307,17 @@ describe("VF3-VF5 outbox verify edges (ADR-0012 d2)", () => {
     }
   });
 
-  test("VF5 nudge + verify: two serial daemon fetches stay inside their budgets and still write", async () => {
-    // Both daemon calls (item fetch + outbox fetch) run serially on the same
+  test("VF5 nudge + verify: serial daemon fetches (item + outbox, plus the slice C retry) stay inside their budgets and still write", async () => {
+    // The daemon calls (item fetch + outbox fetch) run serially on the same
     // prompt, each with its own 1 s budget. The writer is async (never the
     // turn), but the brief asks whether the check can delay the write past
-    // budget - the serial worst case must stay ~2 s, not unbounded.
-    // Case A: replies at 900 ms each - both succeed, honest unverified
-    // (empty outbox), ~1.8 s total. Case B: replies at 1500 ms - both abort
-    // at 1 s, unchecked, ~2 s total.
+    // budget - the serial worst case must stay bounded, not unbounded.
+    // ADR-0026 d3 (slice C): an ok-but-empty outbox now retries once, so
+    // case A pays THREE 900 ms fetches (~2.7 s), still bounded.
+    // Case A: replies at 900 ms each - all succeed, honest unverified
+    // (empty outbox both times), ~2.7 s total. Case B: replies at 1500 ms -
+    // both abort at 1 s, unchecked (the FIRST lookup failed: no retry),
+    // ~2 s total.
     const prompt = nudge("qitem-slow-1");
     const a = await mkW({ item: { sourceSession: "arch-x@ws", tags: [] }, outbox: [], delayMs: 900 });
     try {
@@ -321,8 +326,8 @@ describe("VF3-VF5 outbox verify edges (ADR-0012 d2)", () => {
       const elapsed = Date.now() - t0;
       expect(out.action).toBe("sent");
       expect(out.action !== "skipped" && out.verify).toBe("unverified");
-      expect(elapsed).toBeGreaterThanOrEqual(1600); // both 900 ms replies paid
-      expect(elapsed).toBeLessThan(2600);
+      expect(elapsed).toBeGreaterThanOrEqual(2500); // all three 900 ms replies paid
+      expect(elapsed).toBeLessThan(3400);
     } finally {
       a.cleanup();
     }

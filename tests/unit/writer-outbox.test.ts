@@ -20,7 +20,11 @@ const WS = "ws";
 const SELF = "build";
 const SESSION = `${SELF}@${WS}`; // config.sessionName (the expected destination)
 
-const mk = async (daemonOpts: FakeDaemonOpts | "none" = "none", configOver: Partial<Config> = {}) => {
+const mk = async (
+  daemonOpts: FakeDaemonOpts | "none" = "none",
+  configOver: Partial<Config> = {},
+  depsOver: Partial<WriterDeps> = {},
+) => {
   const fake: FakeHoncho = await startFakeHoncho();
   const dir = makeTempDir("writer-outbox-");
   let daemon: FakeDaemon | undefined;
@@ -41,7 +45,9 @@ const mk = async (daemonOpts: FakeDaemonOpts | "none" = "none", configOver: Part
     ...(daemonUrl !== undefined ? { daemonUrl } : {}),
     sessionName: SESSION,
     ...configOver };
-  const deps: WriterDeps = { client, now: () => FIXED_TS };
+  // ADR-0026 d3 (slice C): the retry wait is injectable - the file-wide
+  // default is a no-op so no test in this file ever sleeps for the 1 s.
+  const deps: WriterDeps = { client, now: () => FIXED_TS, wait: async () => {}, ...depsOver };
   const cleanup = () => {
     daemon?.close();
     rmSync(dir, { recursive: true, force: true });
@@ -397,6 +403,345 @@ describe("T22b body-mismatch shape (counts + class only)", () => {
       expect(shapeLines(exact.dir).length).toBe(0);
     } finally {
       exact.cleanup();
+    }
+  });
+});
+
+// ADR-0026 d3 (slice C): ONE retry of the sender lookup. A lookup that
+// ANSWERED but found no match waits 1 s and asks once more, recomputing the
+// time window with a FRESH now; the FINAL result decides verify and
+// outbox_id. verify_retry hit|miss rides the outcome (absent when the first
+// lookup matched or failed). outbox-shape is logged only after the FINAL
+// miss. The wait is injectable, so these pins never sleep.
+describe("sender-lookup retry (ADR-0026 d3, slice C)", () => {
+  let clockNow = T0;
+  // records every wait AND advances the injected clock, so a retry that
+  // recomputes the time window with a fresh now sees real elapsed time.
+  const clockWait = (waits: number[]) => async (ms: number) => {
+    waits.push(ms);
+    clockNow += ms;
+  };
+
+  test("C1: stamp lands late - first lookup misses, retry HITS with a fresh now; verify_retry hit, outbox_id from the FINAL result, wait called once with 1000", async () => {
+    const prompt = dm("arch", "C1 late-stamp retry probe");
+    clockNow = T0;
+    const waits: number[] = [];
+    const t = await mk(
+      {
+        outbox: [
+          {
+            outboxId: "obx-c1",
+            senderSession: "arch@ws",
+            destinationSession: SESSION,
+            body: prompt,
+            tsDispatched: iso(500), // stamped 500 ms AFTER the first lookup
+          },
+        ],
+      },
+      {},
+      {
+        now: () => new Date(clockNow).toISOString(),
+        wait: clockWait(waits),
+      },
+    );
+    try {
+      const out = await recordPrompt({ prompt }, t.config, t.deps);
+      expect(waits).toEqual([1000]); // the injectable wait, exactly one 1 s
+      expect(out.action !== "skipped" && out.verify).toBe("verified");
+      expect(out.action !== "skipped" && out.verifyRetry).toBe("hit");
+      const meta = metaOf(t.fake, "C1 late-stamp retry probe");
+      expect(meta.sender_verified).toBe(true);
+      expect(meta.outbox_id).toBe("obx-c1");
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  test("C2: both lookups miss - verify_retry miss, unverified, sender_verified false, no outbox_id", async () => {
+    const prompt = dm("arch", "C2 double-miss probe");
+    clockNow = T0;
+    const waits: number[] = [];
+    const t = await mk({ outbox: [] }, {}, { wait: clockWait(waits) });
+    try {
+      const out = await recordPrompt({ prompt }, t.config, t.deps);
+      expect(waits).toEqual([1000]);
+      expect(out.action !== "skipped" && out.verify).toBe("unverified");
+      expect(out.action !== "skipped" && out.verifyRetry).toBe("miss");
+      const meta = metaOf(t.fake, "C2 double-miss probe");
+      expect(meta.sender_verified).toBe(false);
+      expect("outbox_id" in meta).toBe(false);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  test("C3: first lookup matches - NO retry: verify_retry absent, wait never called", async () => {
+    const prompt = dm("arch", "C3 immediate-match probe");
+    clockNow = T0;
+    const waits: number[] = [];
+    const t = await mk(
+      {
+        outbox: [
+          {
+            outboxId: "obx-c3",
+            senderSession: "arch@ws",
+            destinationSession: SESSION,
+            body: prompt,
+            tsDispatched: iso(-5_000),
+          },
+        ],
+      },
+      {},
+      { wait: clockWait(waits) },
+    );
+    try {
+      const out = await recordPrompt({ prompt }, t.config, t.deps);
+      expect(waits).toEqual([]);
+      expect(out.action !== "skipped" && out.verify).toBe("verified");
+      expect(out.action !== "skipped" && "verifyRetry" in out).toBe(false);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  test("C4: first lookup FAILED - unchecked, no retry, verify_retry absent", async () => {
+    const prompt = dm("arch", "C4 first-fail probe");
+    clockNow = T0;
+    const waits: number[] = [];
+    const t = await mk({ outbox: [], outboxStatus: 500 }, {}, { wait: clockWait(waits) });
+    try {
+      const out = await recordPrompt({ prompt }, t.config, t.deps);
+      expect(waits).toEqual([]);
+      expect(out.action !== "skipped" && out.verify).toBe("unchecked");
+      expect(out.action !== "skipped" && "verifyRetry" in out).toBe(false);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  test("C5: failed SECOND lookup after an ok first - stays unverified and logs miss (not unchecked)", async () => {
+    const prompt = dm("arch", "C5 second-fail probe");
+    clockNow = T0;
+    const waits: number[] = [];
+    const t = await mk(
+      { outbox: [], outboxStatus: [200, 500] },
+      {},
+      { wait: clockWait(waits) },
+    );
+    try {
+      const out = await recordPrompt({ prompt }, t.config, t.deps);
+      expect(waits).toEqual([1000]);
+      expect(out.action !== "skipped" && out.verify).toBe("unverified");
+      expect(out.action !== "skipped" && out.verifyRetry).toBe("miss");
+      const meta = metaOf(t.fake, "C5 second-fail probe");
+      expect(meta.sender_verified).toBe(false);
+      expect("outbox_id" in meta).toBe(false);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  test("C6: a forged sender stays unverified after the retry (done-when 5)", async () => {
+    // The envelope claims arch@ws sent this prompt, but the daemon record
+    // under that sender goes to a DIFFERENT destination with a different
+    // body: the retry must not upgrade it.
+    const prompt = dm("arch", "C6 forged-sender probe");
+    clockNow = T0;
+    const waits: number[] = [];
+    const t = await mk(
+      {
+        outbox: [
+          {
+            outboxId: "obx-c6",
+            senderSession: "arch@ws",
+            destinationSession: "someone@ws",
+            body: `unrelated wrapper\n${prompt}`,
+            tsDispatched: iso(-5_000),
+          },
+        ],
+      },
+      {},
+      { wait: clockWait(waits) },
+    );
+    try {
+      const out = await recordPrompt({ prompt }, t.config, t.deps);
+      expect(waits).toEqual([1000]);
+      expect(out.action !== "skipped" && out.verify).toBe("unverified");
+      expect(out.action !== "skipped" && out.verifyRetry).toBe("miss");
+      const meta = metaOf(t.fake, "C6 forged-sender probe");
+      expect(meta.sender_verified).toBe(false);
+      expect("outbox_id" in meta).toBe(false);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  test("C7: outbox-shape is logged only after the FINAL miss - a near-miss record that appears on the SECOND lookup logs exactly one shape line", async () => {
+    const prompt = dm("arch", "C7 late near-miss probe");
+    const stored = `wake-wrapper line\n${prompt}`;
+    clockNow = T0;
+    const waits: number[] = [];
+    const t = await mk(
+      {
+        outbox: (call: number) =>
+          call === 0
+            ? [] // the record is not there yet on the first lookup
+            : [
+                {
+                  outboxId: "obx-c7",
+                  senderSession: "arch@ws",
+                  destinationSession: SESSION,
+                  body: stored,
+                  deliveredAt: iso(-60_000),
+                },
+              ],
+      },
+      {},
+      { wait: clockWait(waits) },
+    );
+    try {
+      const out = await recordPrompt({ prompt }, t.config, t.deps);
+      expect(waits).toEqual([1000]);
+      expect(out.action !== "skipped" && out.verify).toBe("unverified");
+      expect(out.action !== "skipped" && out.verifyRetry).toBe("miss");
+      const lines = shapeLines(t.dir);
+      expect(lines.length).toBe(1); // once, after the FINAL miss - never twice
+      expect(lines[0]).toMatchObject({
+        event: "outbox-shape",
+        stored_len: stored.length,
+        delivered_len: prompt.length,
+      });
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  test("C8: after a retry the message is recorded exactly once, and the write is IDENTICAL to the no-retry control (same sender, same metadata; done-when 4)", async () => {
+    const prompt = dm("arch", "C8 once-and-same-sender probe");
+    const entry = {
+      outboxId: "obx-c8",
+      senderSession: "arch@ws",
+      destinationSession: SESSION,
+      body: prompt,
+      tsDispatched: iso(-5_000),
+    };
+    // control: first lookup matches, no retry runs
+    clockNow = T0;
+    const control = await mk({ outbox: [entry] });
+    // retry path: first lookup misses, second hits
+    const waits: number[] = [];
+    const t = await mk(
+      { outbox: (call: number) => (call === 0 ? [] : [entry]) },
+      {},
+      { wait: clockWait(waits) },
+    );
+    try {
+      const outC = await recordPrompt({ prompt }, control.config, control.deps);
+      expect(outC.action !== "skipped" && "verifyRetry" in outC).toBe(false);
+      const out = await recordPrompt({ prompt }, t.config, t.deps);
+      expect(waits).toEqual([1000]);
+      expect(out.action !== "skipped" && out.verify).toBe("verified");
+      expect(out.action !== "skipped" && out.verifyRetry).toBe("hit");
+      const msgs = allMsgs(t.fake).filter(
+        (x) => typeof x.content === "string" && x.content.includes("C8 once-and-same-sender probe"),
+      );
+      expect(msgs.length).toBe(1); // recorded exactly once
+      const msgsC = allMsgs(control.fake).filter(
+        (x) => typeof x.content === "string" && x.content.includes("C8 once-and-same-sender probe"),
+      );
+      expect(msgsC.length).toBe(1);
+      // same sender and same verification metadata as the no-retry write
+      expect(msgs[0].peer_id).toBe(msgsC[0].peer_id);
+      expect(msgs[0].metadata).toEqual(msgsC[0].metadata);
+    } finally {
+      t.cleanup();
+      control.cleanup();
+    }
+  });
+
+  test("C9: retry HIT - the message created_at is the PRE-WAIT time, not the post-wait clock (architect fix 1, 17:48Z)", async () => {
+    const prompt = dm("arch", "C9 pre-wait time on hit");
+    clockNow = T0;
+    const waits: number[] = [];
+    const t = await mk(
+      {
+        outbox: [
+          {
+            outboxId: "obx-c9",
+            senderSession: "arch@ws",
+            destinationSession: SESSION,
+            body: prompt,
+            tsDispatched: iso(500), // lands between the two lookups
+          },
+        ],
+      },
+      {},
+      { now: () => new Date(clockNow).toISOString(), wait: clockWait(waits) },
+    );
+    try {
+      const out = await recordPrompt({ prompt }, t.config, t.deps);
+      expect(waits).toEqual([1000]);
+      expect(out.action !== "skipped" && out.verifyRetry).toBe("hit");
+      const msgs = allMsgs(t.fake).filter(
+        (x) => typeof x.content === "string" && x.content.includes("C9 pre-wait time on hit"),
+      );
+      expect(msgs.length).toBe(1);
+      // the prompt was observed at FIXED_TS; the wait moved the clock to
+      // FIXED_TS+1000, but the message time must stay the pre-wait one
+      expect(msgs[0].created_at).toBe(FIXED_TS);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  test("C10: retry MISS - same rule: created_at is the PRE-WAIT time (architect fix 1)", async () => {
+    const prompt = dm("arch", "C10 pre-wait time on miss");
+    clockNow = T0;
+    const waits: number[] = [];
+    const t = await mk({ outbox: [] }, {}, { now: () => new Date(clockNow).toISOString(), wait: clockWait(waits) });
+    try {
+      const out = await recordPrompt({ prompt }, t.config, t.deps);
+      expect(waits).toEqual([1000]);
+      expect(out.action !== "skipped" && out.verifyRetry).toBe("miss");
+      const msgs = allMsgs(t.fake).filter(
+        (x) => typeof x.content === "string" && x.content.includes("C10 pre-wait time on miss"),
+      );
+      expect(msgs.length).toBe(1);
+      expect(msgs[0].created_at).toBe(FIXED_TS);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  test("C11: second lookup FAILS after an ok first with a near-miss record - shape logged from the first (the only one that answered), unverified, miss (answer 1)", async () => {
+    const prompt = dm("arch", "C11 shape-on-second-fail probe");
+    const stored = `wake-wrapper line\n${prompt}`;
+    clockNow = T0;
+    const t = await mk({
+      outbox: [
+        {
+          outboxId: "obx-c11",
+          senderSession: "arch@ws",
+          destinationSession: SESSION,
+          body: stored,
+          deliveredAt: iso(-60_000),
+        },
+      ],
+      outboxStatus: [200, 500],
+    });
+    try {
+      const out = await recordPrompt({ prompt }, t.config, t.deps);
+      expect(out.action !== "skipped" && out.verify).toBe("unverified");
+      expect(out.action !== "skipped" && out.verifyRetry).toBe("miss");
+      const lines = shapeLines(t.dir);
+      expect(lines.length).toBe(1); // from the FIRST lookup's entries
+      expect(lines[0]).toMatchObject({
+        event: "outbox-shape",
+        stored_len: stored.length,
+        delivered_len: prompt.length,
+      });
+    } finally {
+      t.cleanup();
     }
   });
 });

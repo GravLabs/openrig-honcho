@@ -62,17 +62,22 @@ const readLines = async (file: string): Promise<string[]> => {
 
 /** Append one warning line: redacted here (a note never carries a secret
  * shape), breaks flattened to one line, capped at NOTES_MAX_CHARS, newest
- * NOTES_MAX_ENTRIES kept. Atomic temp+rename. Never throws. */
+ * NOTES_MAX_ENTRIES kept. Atomic temp+rename. Never throws.
+ *
+ * v0.6.5 B fix 2 (architect 17:17Z): returns TRUE only when the line is on
+ * disk - the caller (noteWarningFor) counts only true, so noted: 1 on a
+ * tool event line means SAVED, and the two-week check can compare noted
+ * against notes without a phantom. */
 export async function appendNote(
   stateDir: string,
   workspace: string,
   peer: string,
   text: string,
-): Promise<void> {
+): Promise<boolean> {
   try {
     const { fs, path } = await api();
     const one = redact(text.replace(/\s+/g, " ").trim()).text.slice(0, NOTES_MAX_CHARS);
-    if (one.trim() === "") return;
+    if (one.trim() === "") return false;
     const file = notesPath(stateDir, workspace, peer);
     const lines = (await readLines(file)).slice(-(NOTES_MAX_ENTRIES - 1));
     lines.push(one);
@@ -80,8 +85,10 @@ export async function appendNote(
     const tmp = `${file}.${Date.now()}.tmp`;
     fs.writeFileSync(tmp, `${lines.join("\n")}\n`, { mode: 0o600 });
     fs.renameSync(tmp, file);
+    return true;
   } catch {
     // a note is a bonus: the tool reply stands either way
+    return false;
   }
 }
 

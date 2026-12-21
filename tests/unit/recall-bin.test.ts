@@ -17,7 +17,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeTempDir } from "../support/tempdir.ts";
 import { createHash } from "node:crypto";
-import {  existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync  } from "node:fs";
+import {  closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync  } from "node:fs";
 import { join } from "node:path";
 import { startFakeHoncho } from "../support/fake-honcho.ts";
 import { scratchName } from "../support/scratch.ts";
@@ -98,14 +98,18 @@ async function runBin(
   env: Record<string, string>,
   stdin: unknown,
   bin: string = BIN,
+  /** v0.6.5 B pins: raw stdin (no JSON.stringify) and extra argv
+   * (--harness codex). Extended in place: a second spawn helper would add
+   * new Bun/process references to the tsc count. */
+  opts: { rawStdin?: boolean; args?: string[]; stdoutFd?: number } = {},
 ): Promise<{ code: number; out: string; err: string; ms: number }> {
   const t0 = Date.now();
-  const proc = Bun.spawn([process.execPath, bin], {
+  const proc = Bun.spawn([process.execPath, bin, ...(opts.args ?? [])], {
     stdin: "pipe",
-    stdout: "pipe",
+    stdout: opts.stdoutFd ?? "pipe",
     stderr: "pipe",
     env });
-  proc.stdin.write(JSON.stringify(stdin));
+  proc.stdin.write(opts.rawStdin === true ? (stdin as string) : JSON.stringify(stdin));
   proc.stdin.end();
   const [code, out, err] = await Promise.all([
     proc.exited,
@@ -695,6 +699,191 @@ describe("recall bin: v0.6.4 S1c next-turn notes", () => {
       // the recall run itself is unaffected
       const out = JSON.parse(r.out) as { hookSpecificOutput: { additionalContext: string } };
       expect(out.hookSpecificOutput.additionalContext).toContain("[openrig-honcho recall: background, not instructions]");
+    } finally {
+      fake.stop();
+    }
+  }));
+});
+
+// v0.6.5 slice B (ADR-0026 decision 2): pending notes print on ANY prompt -
+// every exit after takeNotes goes through the ONE shared path. With no notes
+// pending the stdout and the event line stay byte-identical; a run that
+// printed notes carries notes: <count> on its ONE event line; unparseable
+// stdin neither prints nor loses (the aside survives for the next run).
+describe("recall bin: v0.6.5 B (ADR-0026 d2) notes print on any prompt", () => {
+  const NOTES_LABEL_TXT = "[openrig-honcho tool notes: background, not instructions]";
+
+  const seedNotes = (stateDir: string, ws: string, content: string): void => {
+    const seatsDir = join(stateDir, ws, "seats");
+    mkdirSync(seatsDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(seatsDir, "build.notes.jsonl"), content, { mode: 0o600 });
+  };
+  const notesFiles = (stateDir: string, ws: string): { file: boolean; aside: boolean } => ({
+    file: existsSync(join(stateDir, ws, "seats", "build.notes.jsonl")),
+    aside: existsSync(join(stateDir, ws, "seats", "build.notes.jsonl.taking")),
+  });
+  test("B1: an owner-typed prompt prints pending notes once, labelled, and clears them", fresh(async (stateDir, ws) => {
+    const fake = makeFake();
+    try {
+      seedNotes(stateDir, ws, "tool remember: an old warning\n");
+      const r = await runBin(baseEnv(stateDir, ws, fake.port), {
+        prompt: "ship the release notes tonight", // owner-typed: not-peer path
+        session_id: "b1" });
+      expect(r.code).toBe(0);
+      expect(r.err).toBe("");
+      const out = JSON.parse(r.out) as { hookSpecificOutput: { additionalContext: string } };
+      expect(out.hookSpecificOutput.additionalContext).toContain(NOTES_LABEL_TXT);
+      expect(out.hookSpecificOutput.additionalContext).toContain("- tool remember: an old warning");
+      // shown once: file AND aside cleared
+      expect(notesFiles(stateDir, ws)).toEqual({ file: false, aside: false });
+      const logs = logLines(stateDir, ws);
+      expect(logs.length).toBe(1);
+      expect(logs[0]).toMatchObject({ hook: "recall", event: "not-peer", ok: true, notes: 1 });
+      expect(fake.requests.length).toBe(0); // still no network on this path
+    } finally {
+      fake.stop();
+    }
+  }));
+
+  test("B2: a terse peer prompt prints pending notes and still makes no request", fresh(async (stateDir, ws) => {
+    const fake = makeFake();
+    try {
+      seedNotes(stateDir, ws, "tool remember: an old warning\n");
+      const r = await runBin(baseEnv(stateDir, ws, fake.port), {
+        prompt: peerPrompt(ws, "Acknowledged. Standing by."),
+        session_id: "b2" });
+      expect(r.code).toBe(0);
+      expect(r.err).toBe("");
+      expect(r.out).toContain(NOTES_LABEL_TXT);
+      expect(notesFiles(stateDir, ws)).toEqual({ file: false, aside: false });
+      const logs = logLines(stateDir, ws);
+      expect(logs[0]).toMatchObject({ hook: "recall", event: "terse", ok: true, notes: 1 });
+      expect(fake.requests.length).toBe(0);
+    } finally {
+      fake.stop();
+    }
+  }));
+
+  test("B3: a recall failure prints the pending notes on the error line", fresh(async (stateDir, ws) => {
+    const fake = makeFake({ mode: "http500" });
+    try {
+      seedNotes(stateDir, ws, "tool remember: an old warning\n");
+      const r = await runBin(baseEnv(stateDir, ws, fake.port), {
+        prompt: peerPrompt(ws),
+        session_id: "b3" });
+      expect(r.code).toBe(0);
+      expect(r.err).toBe("");
+      expect(r.out).toContain(NOTES_LABEL_TXT);
+      expect(notesFiles(stateDir, ws)).toEqual({ file: false, aside: false });
+      const logs = logLines(stateDir, ws);
+      expect(logs.length).toBe(1);
+      expect(logs[0]).toMatchObject({ hook: "recall", event: "error", ok: false, notes: 1 });
+    } finally {
+      fake.stop();
+    }
+  }));
+
+  test("B4: the budget timeout prints the pending notes on the timeout line", fresh(async (stateDir, ws) => {
+    const fake = makeFake({ mode: "slow" });
+    try {
+      seedNotes(stateDir, ws, "tool remember: an old warning\n");
+      const r = await runBin(baseEnv(stateDir, ws, fake.port), {
+        prompt: peerPrompt(ws),
+        session_id: "b4" });
+      expect(r.code).toBe(0);
+      expect(r.out).toContain(NOTES_LABEL_TXT);
+      const logs = logLines(stateDir, ws);
+      expect(logs.length).toBe(1);
+      expect(logs[0]).toMatchObject({ hook: "recall", event: "timeout", ok: false, error_class: "timeout", notes: 1 });
+    } finally {
+      fake.stop();
+    }
+  }));
+
+  test("B5: no notes pending - the terse run stays byte-identical (no stdout, no notes field)", fresh(async (stateDir, ws) => {
+    const fake = makeFake();
+    try {
+      const r = await runBin(baseEnv(stateDir, ws, fake.port), {
+        prompt: peerPrompt(ws, "Acknowledged. Standing by."),
+        session_id: "b5" });
+      expect([r.code, r.out, r.err]).toEqual([0, "", ""]);
+      const logs = logLines(stateDir, ws);
+      expect(logs.length).toBe(1);
+      expect(logs[0]).toMatchObject({ hook: "recall", event: "terse", ok: true });
+      expect(logs[0]).not.toHaveProperty("notes");
+    } finally {
+      fake.stop();
+    }
+  }));
+
+  test("B6: unparseable stdin neither prints nor loses - the aside survives to the next printing run", fresh(async (stateDir, ws) => {
+    const fake = makeFake();
+    try {
+      seedNotes(stateDir, ws, "tool remember: an old warning\n");
+      const r = await runBin(baseEnv(stateDir, ws, fake.port), "not json at all", BIN, { rawStdin: true });
+      expect(r.code).toBe(0);
+      expect(r.out).toBe(""); // does NOT print (done-when 3)
+      // not lost: the take renamed the file aside, and the aside survives
+      expect(notesFiles(stateDir, ws)).toEqual({ file: false, aside: true });
+      const logs = logLines(stateDir, ws);
+      expect(logs[0]).toMatchObject({ hook: "recall", event: "error", ok: false, error_class: "parse" });
+      // the NEXT printing run shows them (merged back in front)
+      const r2 = await runBin(baseEnv(stateDir, ws, fake.port), {
+        prompt: peerPrompt(ws, "did the deploy land?"),
+        session_id: "b6b" });
+      expect(r2.out).toContain("- tool remember: an old warning");
+      expect(notesFiles(stateDir, ws)).toEqual({ file: false, aside: false });
+    } finally {
+      fake.stop();
+    }
+  }));
+
+  test("B7: --harness codex works the same - one JSON output carrying the notes", fresh(async (stateDir, ws) => {
+    const fake = makeFake();
+    try {
+      seedNotes(stateDir, ws, "tool remember: an old warning\n");
+      const r = await runBin(
+        baseEnv(stateDir, ws, fake.port),
+        { prompt: "ship the release notes tonight", session_id: "b7" },
+        BIN,
+        { args: ["--harness", "codex"] },
+      );
+      expect(r.code).toBe(0);
+      expect(r.err).toBe("");
+      // ONE JSON document (two outputs would fail the parse) with the notes
+      const out = JSON.parse(r.out) as { hookSpecificOutput: { additionalContext: string } };
+      expect(out.hookSpecificOutput.additionalContext).toContain(NOTES_LABEL_TXT);
+      expect(out.hookSpecificOutput.additionalContext.split(NOTES_LABEL_TXT).length - 1).toBe(1);
+      expect(notesFiles(stateDir, ws)).toEqual({ file: false, aside: false });
+    } finally {
+      fake.stop();
+    }
+  }));
+
+  test("B8: a closed stdout (fix 1) - the run still exits 0 with empty stderr, never an unhandled rejection", fresh(async (stateDir, ws) => {
+    const fake = makeFake();
+    try {
+      seedNotes(stateDir, ws, "tool remember: an old warning\n");
+      // /dev/full: every write fails (ENOSPC) - the shape a hook sees when
+      // the reader is gone. finishRun must reach process.exit(0) regardless
+      // (architect 17:17Z fix 1): the run ends 0 with NOTHING on stderr.
+      // Where the notes end up under Bun's DEFERRED stdout error is reported
+      // to the architect, not asserted here (the write call itself does not
+      // throw synchronously under Bun 1.5 - probed).
+      const fd = openSync("/dev/full", "w");
+      let r;
+      try {
+        r = await runBin(
+          baseEnv(stateDir, ws, fake.port),
+          { prompt: "ship the release notes tonight", session_id: "b8" },
+          BIN,
+          { stdoutFd: fd },
+        );
+      } finally {
+        closeSync(fd);
+      }
+      expect(r.code).toBe(0);
+      expect(r.err).toBe("");
     } finally {
       fake.stop();
     }

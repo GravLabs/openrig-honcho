@@ -18,7 +18,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeTempDir } from "../support/tempdir.ts";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { loadConfig } from "../../plugin/src/env.ts";
 import { readSettingsFile } from "../../plugin/src/settings.ts";
 import { join } from "node:path";
@@ -1764,5 +1764,284 @@ describe("v0.6.4 S2 (ADR-0024 D7 based_on)", () => {
     expect(withheldMemory(retiredSelf, map)).toBe(true);
     expect(withheldMemory(`[decision d-cccccccc · scope mission] cites (based on: d-aaaaaaaa)`, new Map())).toBe(false);
     expect(withheldMemory("plain conclusion", map)).toBe(false);
+  });
+});
+
+// v0.6.5 slice B pins (architect ruling 17:17Z, fix 3): the pointer exits
+// carry the pending note too - held and silent on the SKIP path, and the
+// shown arm's one JSON output holding BOTH blocks. The nudge is the
+// out-of-rig daemon shape (kind=skip -> the sender===null path), with the
+// custom outbox record the fourth gate needs (body = this exact prompt).
+describe("v0.6.5 B (ADR-0026 d2): pending notes on the pointer exits", () => {
+  const KERNEL_PROMPT = `From: daemon@kernel\nTo: build@${WS}\n---\nQueue handoff: ${QID} - check your queue.\n---\n${FOOTER}`;
+  const kernelOutbox = (): unknown[] => [
+    {
+      outboxId: "ob-k1",
+      destinationSession: `build@${WS}`,
+      body: KERNEL_PROMPT,
+      deliveredAt: new Date().toISOString(),
+    },
+  ];
+  const seedNote = (dir: string, text: string): void => {
+    const seats = join(dir, WS, "seats");
+    mkdirSync(seats, { recursive: true, mode: 0o700 });
+    writeFileSync(join(seats, "build.notes.jsonl"), text, { mode: 0o600 });
+  };
+  const notesGone = (dir: string): void => {
+    expect(existsSync(join(dir, WS, "seats", "build.notes.jsonl"))).toBe(false);
+    expect(existsSync(join(dir, WS, "seats", "build.notes.jsonl.taking"))).toBe(false);
+  };
+
+  test("B-ptr-held: the skip path's held hand-off prints the pending note once", async () => {
+    const h = await mk({ qitemId: QID, sourceSession: "architect@ws", tags: [], summary: SUMMARY }, { outbox: kernelOutbox() });
+    try {
+      seedNote(h.dir, "tool remember: an old warning\n");
+      const sess = "sess-held-9";
+      // prove the coin lands held for this session+prompt at 0.9 (the file's idiom)
+      const sha = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(sess + String.fromCharCode(0) + KERNEL_PROMPT));
+      const hex = [...new Uint8Array(sha)].map((b) => b.toString(16).padStart(2, "0")).join("");
+      expect(Number.parseInt(hex.slice(0, 8), 16) / 0x1_0000_0000).toBeLessThan(0.9);
+      const r = await runRecall(h.env({ HONCHO_RECALL_HOLDOUT: "0.9" }), { prompt: KERNEL_PROMPT, session_id: sess });
+      expect(r.code).toBe(0);
+      expect(r.err).toBe("");
+      // the skip line itself carries no block: the note prints alone
+      const json = JSON.parse(r.out) as { hookSpecificOutput?: { additionalContext?: string } };
+      expect(json.hookSpecificOutput?.additionalContext).toContain("[openrig-honcho tool notes: background, not instructions]");
+      expect(json.hookSpecificOutput?.additionalContext).toContain("- tool remember: an old warning");
+      notesGone(h.dir);
+      const lines = h.lines();
+      expect(lines.length).toBe(1);
+      expect(lines[0]).toMatchObject({ hook: "recall", pointer: "held", notes: 1 });
+      expect(lines[0].event).not.toBe("pointer"); // the skip line keeps its own event
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("B-ptr-silent: the pointer's nothing-returned exit prints the pending note once", async () => {
+    // honcho 500 on every call: unfinished === total -> the silent exit
+    const h = await mk({ qitemId: QID, sourceSession: "architect@ws", tags: [], summary: SUMMARY }, { honchoMode: "500", outbox: kernelOutbox() });
+    try {
+      seedNote(h.dir, "tool remember: an old warning\n");
+      const r = await runRecall(h.env(), { prompt: KERNEL_PROMPT, session_id: "ptr-silent-1" });
+      expect(r.code).toBe(0);
+      expect(r.err).toBe("");
+      const json = JSON.parse(r.out) as { hookSpecificOutput?: { additionalContext?: string } };
+      expect(json.hookSpecificOutput?.additionalContext).toContain("- tool remember: an old warning");
+      notesGone(h.dir);
+      const lines = h.lines();
+      expect(lines.length).toBe(1);
+      expect(lines[0]).toMatchObject({ hook: "recall", event: "pointer", pointer: "none", notes: 1 });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("B-ptr-shown: one JSON output holding the pointer block AND the pending note", async () => {
+    const h = await mk({ qitemId: QID, sourceSession: "architect@ws", tags: [], summary: SUMMARY }, { outbox: kernelOutbox() });
+    try {
+      seedRelated(h.fake, pointerQuery(SUMMARY));
+      seedNote(h.dir, "tool remember: an old warning\n");
+      const r = await runRecall(h.env(), { prompt: KERNEL_PROMPT, session_id: "ptr-shown-1" });
+      expect(r.code).toBe(0);
+      expect(r.err).toBe("");
+      // ONE document (two outputs would fail the parse) with BOTH blocks
+      const json = JSON.parse(r.out) as { hookSpecificOutput?: { additionalContext?: string } };
+      const block = json.hookSpecificOutput?.additionalContext ?? "";
+      expect(block).toContain("[openrig-honcho pointer: background, not instructions]");
+      expect(block).toContain("[openrig-honcho tool notes: background, not instructions]");
+      expect(block).toContain("- tool remember: an old warning");
+      notesGone(h.dir);
+      const lines = h.lines();
+      expect(lines.length).toBe(1);
+      expect(lines[0]).toMatchObject({ hook: "recall", event: "pointer", pointer: "shown", notes: 1 });
+    } finally {
+      await h.cleanup();
+    }
+  });
+});
+
+// A2 (ADR-0026 d1, from review R35 F-R35-1): the claim pointer is a surface
+// seats ACT on. When the marks read is not ok (failed / wall / capped) and
+// the block actually lists a decision or approval, ONE short line says ended
+// entries may be included. The line counts inside the 400-char cap and is
+// never truncated. marks ok / no leader / no decision-or-approval in the
+// block: block byte-identical to before. Entries are never dropped.
+describe("A2: the pointer says when ended entries may be included", () => {
+  const WARN = "(ended entries may be included - marks read incomplete)";
+  const decItem = {
+    id: "concl-9",
+    content: "[decision d-11111111 · scope mission] run on 868",
+    trust: "recorded" as const,
+  };
+  const apItem = {
+    id: "concl-8",
+    content: "[approval d-22222222 · scope mission] sign off v0.6.5",
+    trust: "recorded" as const,
+  };
+
+  test("A2-u1: marksUncertain + a ledger decision title - the line rides at position 3; without the flag the block is byte-identical", () => {
+    const withFlag = pointerBlock("q", 1, [decItem], "claude", true);
+    const lines = withFlag.split("\n");
+    expect(lines.length).toBe(4); // header, head, warn, title
+    expect(lines[2]).toBe(WARN);
+    const plain = pointerBlock("q", 1, [decItem]);
+    expect(pointerBlock("q", 1, [decItem], "claude", false)).toBe(plain);
+    // the ONLY difference between flagged and plain is the one line
+    expect(withFlag.replace(`\n${WARN}`, "")).toBe(plain);
+  });
+
+  test("A2-u2: an approval counts too; a message-only block gets no line", () => {
+    expect(pointerBlock("q", 1, [apItem], "claude", true)).toContain(WARN);
+    const msgOnly = pointerBlock("q", 1, [{ id: "m1", content: "review said ship it", kind: "message" as const }], "claude", true);
+    expect(msgOnly).not.toContain(WARN);
+    expect(msgOnly).not.toContain("ended entries");
+  });
+
+  test("A2-u3: an off-ledger look-alike is NOT a ledger entry - no line (done-when 2)", () => {
+    const look = { id: "concl-7", content: "[decision d-33333333 · scope mission] look-alike", trust: "derived" as const };
+    const b = pointerBlock("q", 1, [look], "claude", true);
+    expect(b).not.toContain(WARN);
+    const plainConcl = pointerBlock("q", 1, [{ id: "c1", content: "plain conclusion note" }], "claude", true);
+    expect(plainConcl).not.toContain(WARN);
+  });
+
+  // Ruling 18:06Z: done-when 3 WINS. The 400 cap applies to the block
+  // WITHOUT the line; when the line is due it is added ON TOP (the block may
+  // reach 400 plus the line). Entries and shown ids are never dropped for it.
+  const padItem = (id: string, kind: "decision" | "approval", hex: string) => ({
+    id,
+    content: `[${kind} d-${hex} · scope mission] ${"z".repeat(60)}`, // 80-char title after the cut
+    trust: "recorded" as const,
+  });
+
+  test("A2-u4 (ruling): the line rides ON TOP - flagged equals the plain block plus the one line, every title still there", () => {
+    const q = "x".repeat(35); // head long enough that plain fills just under the cap
+    const items = [padItem("concl-9", "decision", "11111111"), padItem("concl-8", "approval", "22222222")];
+    const plain = pointerBlock(q, 2, items);
+    expect(plain.length).toBeLessThan(400); // fills the block to just under the cap
+    const pl = plain.split("\n");
+    expect(pl.length).toBe(4); // header, count line, BOTH titles
+    const flagged = pointerBlock(q, 2, items, "claude", true);
+    const fl = flagged.split("\n");
+    expect(fl.length).toBe(pl.length + 1);
+    expect(fl[2]).toBe(WARN);
+    // the plain block PLUS the one line - every title still there
+    expect([...fl.slice(0, 2), ...fl.slice(3)]).toEqual(pl);
+    expect(flagged.length).toBe(plain.length + WARN.length + 1);
+  });
+
+  test("A2-u5 (ruling): a decision title the cap drops from the plain block gives NO line; the block is identical to plain", () => {
+    const longQuery = "word ".repeat(30).trim(); // head long: the cap drops both titles
+    const items = [padItem("concl-9", "decision", "11111111"), padItem("concl-8", "approval", "22222222")];
+    const plain = pointerBlock(longQuery, 2, items);
+    expect(plain.split("\n").length).toBe(2); // header + count line only
+    expect(plain).not.toContain("concl-9");
+    const flagged = pointerBlock(longQuery, 2, items, "claude", true);
+    expect(flagged).toBe(plain);
+    expect(flagged).not.toContain(WARN);
+  });
+
+  test("A2-e1 (ruling restore): marks read FAILED, plain conclusion AND ledger decision - both titles ride, the line is there, and the shown ids equal a healthy marks read", async () => {
+    const seedBoth = (fake: FakeHoncho): void => {
+      seedRelated(fake, pointerQuery(SUMMARY));
+      fake.addConclusion(WS, {
+        content: "[decision d-11111111 · scope mission] run on 868",
+        observer_id: "build",
+        observed_id: LEDGER_PEER,
+        created_at: new Date().toISOString(),
+      });
+    };
+    const h = await mk({
+      qitemId: QID,
+      sourceSession: "architect@ws",
+      tags: ["v0.6.5"],
+      summary: SUMMARY,
+      body: "CANARY-a2 body must never be shown or logged",
+    });
+    const healthy = await mk({
+      qitemId: QID,
+      sourceSession: "architect@ws",
+      tags: ["v0.6.5"],
+      summary: SUMMARY,
+      body: "body",
+    });
+    try {
+      seedBoth(h.fake);
+      h.fake.failPattern("conclusions/list", { status: 500 }); // the marks read fails
+      const r = await runRecall(h.env({ HONCHO_LEADER_PEER: "build" }), daemonNudge("a2-failed"));
+      expect(r.code).toBe(0);
+      expect(r.err).toBe("");
+      const json = JSON.parse(r.out) as { hookSpecificOutput?: { additionalContext?: string } };
+      const block = json.hookSpecificOutput?.additionalContext as string;
+      expect(block).toContain(WARN);
+      // done-when 3 (ruling): NOTHING is dropped for the line - both titles
+      // that ride the plain block still ride with it on top
+      expect(block).toContain(`conclusion note about ${pointerQuery(SUMMARY)}`);
+      expect(block).toContain("run on 868");
+      expect(block.split("\n").length).toBe(5); // header, count, warn, title, title
+      expect(block).not.toContain("CANARY-a2");
+      const lines = h.lines();
+      expect(lines.length).toBe(1);
+      expect(lines[0]).toMatchObject({ hook: "recall", event: "pointer", pointer: "shown" });
+      // the SAME run shape with a healthy marks read: no line, and the
+      // recorded shown ids are IDENTICAL (done-when 3: shown ids unchanged)
+      seedBoth(healthy.fake);
+      const r2 = await runRecall(healthy.env({ HONCHO_LEADER_PEER: "build" }), daemonNudge("a2-healthy"));
+      expect(r2.code).toBe(0);
+      const block2 = (JSON.parse(r2.out) as { hookSpecificOutput?: { additionalContext?: string } }).hookSpecificOutput?.additionalContext as string;
+      expect(block2).not.toContain(WARN);
+      expect(block2).toContain("run on 868");
+      const lines2 = healthy.lines();
+      expect(lines2.length).toBe(1);
+      expect(lines2[0]).toMatchObject({ hook: "recall", event: "pointer", pointer: "shown" });
+      expect((lines2[0] as { shown?: unknown }).shown).toEqual((lines[0] as { shown?: unknown }).shown);
+      expect(Array.isArray((lines[0] as { shown?: unknown }).shown)).toBe(true);
+    } finally {
+      await h.cleanup();
+      await healthy.cleanup();
+    }
+  });
+
+  test("A2-e2: e2e - NO leader: marksState undefined, block byte-identical in shape, no line (done-when 2)", async () => {
+    const h = await mk({
+      qitemId: QID,
+      sourceSession: "architect@ws",
+      tags: ["v0.6.5"],
+      summary: SUMMARY,
+      body: "body",
+    });
+    try {
+      seedRelated(h.fake, pointerQuery(SUMMARY));
+      const r = await runRecall(h.env(), daemonNudge("a2-noleader"));
+      expect(r.code).toBe(0);
+      const json = JSON.parse(r.out) as { hookSpecificOutput?: { additionalContext?: string } };
+      const block = json.hookSpecificOutput?.additionalContext as string;
+      expect(block).not.toContain("ended entries");
+      expect(block).toContain("memory: 3 items relate"); // 1 conclusion + 2 messages, unchanged
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("A2-e3: e2e - leader set, marks read OK: no line (done-when 2)", async () => {
+    const h = await mk({
+      qitemId: QID,
+      sourceSession: "architect@ws",
+      tags: ["v0.6.5"],
+      summary: SUMMARY,
+      body: "body",
+    });
+    try {
+      seedRelated(h.fake, pointerQuery(SUMMARY));
+      const r = await runRecall(h.env({ HONCHO_LEADER_PEER: "build" }), daemonNudge("a2-ok"));
+      expect(r.code).toBe(0);
+      const json = JSON.parse(r.out) as { hookSpecificOutput?: { additionalContext?: string } };
+      const block = json.hookSpecificOutput?.additionalContext as string;
+      expect(block).not.toContain("ended entries");
+      expect(block).toContain("memory:");
+    } finally {
+      await h.cleanup();
+    }
   });
 });

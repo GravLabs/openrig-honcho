@@ -5,9 +5,15 @@
 // Not a Honcho fake - that stays tests/support/fake-honcho.ts.
 
 export interface FakeDaemonOpts {
-  /** body for GET /api/queue/outbox/list (default: the empty array) */
-  outbox?: unknown;
-  outboxStatus?: number;
+  /** body for GET /api/queue/outbox/list (default: the empty array).
+   * ADR-0026 d3 (slice C): a function is called with the outbox-fetch call
+   * index (0-based), so a test can make the record appear on a LATER fetch
+   * (the late-delivery-stamp shape the retry exists for). */
+  outbox?: unknown | ((call: number) => unknown);
+  /** status for GET /api/queue/outbox/list (default 200). An array is
+   * indexed by the outbox-fetch call index, clamped to its last element -
+   * [200, 500] answers ok once, then fails (slice C pin C5). */
+  outboxStatus?: number | number[];
   /** body for GET /api/queue/list (default: the empty array) - T25 */
   queueList?: unknown;
   /** O1: body for GET /api/queue/list?state=done (falls back to queueList) */
@@ -31,6 +37,7 @@ export interface FakeDaemon {
 }
 
 export async function startFakeDaemon(opts: FakeDaemonOpts = {}): Promise<FakeDaemon> {
+  let outboxCalls = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -40,7 +47,13 @@ export async function startFakeDaemon(opts: FakeDaemonOpts = {}): Promise<FakeDa
         await new Promise((r) => setTimeout(r, opts.delayMs));
       }
       if (path === "/api/queue/outbox/list") {
-        return Response.json(opts.outbox ?? [], { status: opts.outboxStatus ?? 200 });
+        const call = outboxCalls++;
+        const ob = opts.outbox;
+        const body = typeof ob === "function" ? ob(call) : ob;
+        const st = opts.outboxStatus;
+        const status =
+          Array.isArray(st) ? (st[Math.min(call, st.length - 1)] ?? 200) : (st ?? 200);
+        return Response.json(body ?? [], { status });
       }
       if (path === "/api/queue/list") {
         const q = new URL(req.url).searchParams;

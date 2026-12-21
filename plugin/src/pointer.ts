@@ -42,6 +42,17 @@ const BLOCK_MAX_CHARS = 400;
  * would overflow the cap). */
 export const POINTER_BLOCK_HEADER = POINTER_LABEL; // S3: aliased to the registry, value unchanged
 
+/**
+ * A2 (ADR-0026 d1, from review R35 F-R35-1): the ONE short line the pointer
+ * block carries when the marks read is not ok and the block lists a ledger
+ * decision or approval - ended entries may be included. Parallel in style to
+ * the search tool's slice-A line "(ended entries may be shown without their
+ * mark)". Architect ruling 18:06Z: the 400-char cap applies to the block
+ * WITHOUT this line; when the line is due it rides ON TOP (done-when 3
+ * wins - entries and shown ids are never dropped for it).
+ */
+export const ENDED_INCL_LINE = "(ended entries may be included - marks read incomplete)";
+
 /** O4 L2: the same x3 rule inject.ts applies to rendered memory (ruling
  * ADR-0014): a line that LOOKS like a message header is quoted, never
  * printed bare, so memory text cannot pose as rig or owner traffic. Local
@@ -217,7 +228,23 @@ export function searchCall(query: string, _harness: Harness = "claude"): string 
   return `mcp__rig_memory__search {"query": "${query}"}`;
 }
 
-export function pointerBlock(query: string, count: number, items: PointerItem[], harness: Harness = "claude"): string {
+export function pointerBlock(
+  query: string,
+  count: number,
+  items: PointerItem[],
+  harness: Harness = "claude",
+  /**
+   * A2 (ADR-0026 d1, from review R35 F-R35-1): the caller's marks state is
+   * not ok (failed / wall / capped). When the block ALSO actually lists a
+   * ledger decision or approval, ONE short line says ended entries may be
+   * included - a retired decision can otherwise ride the pointer as live on
+   * a surface seats act on. Ruling 18:06Z: the line rides ON TOP of the
+   * 400-capped block (the cap applies to the block without the line); a
+   * decision title the cap dropped gives no line. Absent/false:
+   * byte-identical to before.
+   */
+  marksUncertain?: boolean,
+): string {
   if (count <= 0) return "";
   // O3 item 6: line selection FIRST (on the raw content), then the visible
   // sanitise per chosen line - sanitising before the split would collapse
@@ -233,13 +260,17 @@ export function pointerBlock(query: string, count: number, items: PointerItem[],
     return "";
   };
   const head = `memory: ${count} item${count === 1 ? "" : "s"} relate to this queue item - to see them, call ${searchCall(query, harness)}`;
-  const titles: string[] = [];
+  // A2: the chosen titles carry their classification - ledger decision/
+  // approval entries count toward the ended-entries line, off-ledger
+  // look-alikes (message, derived or trust-less) never do.
+  const chosen: { text: string; ledger: boolean }[] = [];
   for (const it of items) {
     // v0.5.5: a "[retire d-...]" entry is an act on another entry, not a
     // memory - never a title. v0.6.3 S1a (D5): it is now DROPPED before the
     // count by endedMemory (caller and pointerItems); this skip stays as the
     // defensive second gate for hand-built item lists.
-    if (parseEntry(String(it.content ?? "")).kind === "retire") continue;
+    const entry = parseEntry(String(it.content ?? ""));
+    if (entry.kind === "retire") continue;
     let t = oneLine(it.content); // first line, X1 redact + invisible strip + x3 quote
     if (t === "") continue;
     // R19 N-N8: a ledger-header look-alike that did NOT come off the ledger
@@ -256,21 +287,45 @@ export function pointerBlock(query: string, count: number, items: PointerItem[],
     // v0.5.5: the snapshot's class when it set one; the ledger mark rides
     // after the cut too, so truncation can never drop it.
     const tag = it.trust !== undefined ? classTag(it.trust) : trustTag(it.kind === "message" ? "message" : "conclusion");
-    titles.push(`- ${idPart}: ${t}${it.mark ?? ""}${tag}`);
-    if (titles.length >= 2) break;
+    // A2: the R19 N-N8 classification - off-ledger shapes are quoted
+    // look-alikes, never ledger entries
+    chosen.push({
+      text: `- ${idPart}: ${t}${it.mark ?? ""}${tag}`,
+      ledger: !offLedger && (entry.kind === "decision" || entry.kind === "approval"),
+    });
+    if (chosen.length >= 2) break;
   }
+  // Build the block EXACTLY as before A2 (one pass, the original cap path):
+  // the 400-char cap applies to the block WITHOUT the line.
+  const titles = chosen.map((x) => x.text);
   let lines = [POINTER_BLOCK_HEADER, head, ...titles];
   // O4 L2: the 400 cap counts the header too. Titles drop before the
   // header+head pair (a call without titles still invites a pull).
   if (lines.join("\n").length >= BLOCK_MAX_CHARS) {
-    lines = titles.length > 1 && [POINTER_BLOCK_HEADER, head, titles[0]].join("\n").length < BLOCK_MAX_CHARS
-      ? [POINTER_BLOCK_HEADER, head, titles[0]]
-      : [POINTER_BLOCK_HEADER, head];
+    lines =
+      titles.length > 1 && [POINTER_BLOCK_HEADER, head, titles[0]].join("\n").length < BLOCK_MAX_CHARS
+        ? [POINTER_BLOCK_HEADER, head, titles[0]]
+        : [POINTER_BLOCK_HEADER, head];
   }
   const block = lines.join("\n");
-  return block.length < BLOCK_MAX_CHARS
-    ? block
-    : [POINTER_BLOCK_HEADER, head].join("\n");
+  const capped =
+    block.length < BLOCK_MAX_CHARS ? block : [POINTER_BLOCK_HEADER, head].join("\n");
+  // A2 (ADR-0026 d1, architect ruling 18:06Z): done-when 3 WINS - entries
+  // and shown ids are never dropped for the line. When the line is due it is
+  // added ON TOP of the capped block (the block may reach 400 plus the
+  // line; the lesson lines already ride outside the cap, so nothing
+  // downstream depends on it). Due = marksUncertain AND a ledger
+  // decision/approval title actually rides the capped block - a title the
+  // cap dropped gives no line (done-when 2: identical to plain). The
+  // insertion point is after the count line; nothing else changes.
+  if (marksUncertain === true) {
+    const rides = chosen.some((x) => x.ledger && capped.includes(x.text));
+    if (rides) {
+      const parts = capped.split("\n");
+      return [parts[0], parts[1], ENDED_INCL_LINE, ...parts.slice(2)].join("\n");
+    }
+  }
+  return capped;
 }
 
 /**

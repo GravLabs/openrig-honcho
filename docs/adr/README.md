@@ -28,3 +28,5 @@ Each file records one design decision: the context, what was decided and why, an
 | [0022](0022-v0513-model-and-use-measurement.md) | v0.5.13 - record which model consumed memory, and whether what was shown was used | accepted, 2026-11-26 |
 | [0023](0023-v06-owner-words-stay-owner-words.md) | v0.6 - owner words stay owner words | accepted, 2026-12-01 |
 | [0024](0024-v063-retired-stays-retired.md) | v0.6.3 - retired stays retired where seats act | accepted, 2026-12-07 |
+| [0025](0025-stated-expectations-and-invalid-runs.md) | Every run and every slice is judged against what was stated before it ran (INVALID verdict; Expected line per slice) | accepted, 2026-12-11 |
+| [0026](0026-v065-warnings-that-are-true-and-arrive.md) | v0.6.5 - warnings that are true, and that arrive (search count, notes on any prompt, one sender-lookup retry) | accepted, 2026-12-21 |

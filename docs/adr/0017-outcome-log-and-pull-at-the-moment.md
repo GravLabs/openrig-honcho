@@ -39,7 +39,7 @@ ADR-0012) and recognises a queue hand-off prompt (ADR-0012 decision 3).
    that follow from it, and **memory use during the item**: whether a digest was
    shown, recall shown or held (the holdout arm), and the destination seat's
    `search`, `ask`, `remember` and `retire` calls between claim and close. It holds
-   no body text, no summary text and no prompts. Market-desk stays counts only.
+   no body text, no summary text and no prompts. A counts-only rig stays counts only.
 3. **Local and rebuildable.** An append-only JSONL file per workspace in the state
    folder (`outcomes/<workspace>.jsonl`), keyed on the qitem id and its closing
    transition, so a rerun never duplicates and the whole file can be rebuilt from

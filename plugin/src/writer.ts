@@ -70,7 +70,19 @@ export interface WriterDeps {
   /** B10 (architect note): transcript lines the Stop bin already read; the
    * segment scan uses them instead of opening the file again. */
   lines?: string[];
+  /**
+   * ADR-0026 d3 (v0.6.5 slice C): the wait before the ONE sender-lookup
+   * retry. Absent: a real 1 s sleep. Tests inject a no-op or a
+   * clock-advancing wait so unit tests never sleep (done-when 4).
+   */
+  wait?: (ms: number) => Promise<void>;
 }
+
+/** The production wait: a real sleep. Injectable via WriterDeps.wait. */
+const sleepMs = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 
 export type WriterOutcome =
   /** reason: "unexpected" = contained exception; "duplicate" = E3 dedupe skip;
@@ -95,6 +107,14 @@ export type WriterOutcome =
        * single event as the `verify` field (O1).
        */
       verify?: "verified" | "unverified" | "unchecked" | "self";
+      /**
+       * ADR-0026 d3 (v0.6.5 slice C): the sender-lookup retry result -
+       * "hit" when the second lookup matched, "miss" when it did not.
+       * Absent when no retry ran (the first lookup matched, failed, or was
+       * never attempted). The hook bin folds it into the run's single event
+       * as verify_retry.
+       */
+      verifyRetry?: "hit" | "miss";
       /**
        * O2 (ADR-0017 decision 7): set on a run whose prompt was a queue
        * hand-off nudge the daemon answered - the row's own pointers, for
@@ -728,18 +748,50 @@ async function promptSteps(
   // to the architect as a wording deviation from "log sender-unchecked").
   let verify: "verified" | "unverified" | "unchecked" | "self" | undefined;
   let outboxId: string | undefined;
+  // ADR-0026 d3 (slice C): present only when a retry ran (the first lookup
+  // ANSWERED but found no match). Absent when the first lookup matched or
+  // failed - done-when 2.
+  let verifyRetry: "hit" | "miss" | undefined;
+  // Architect fix 1 (17:48Z): the message time of a retry path. recordBody
+  // is called AFTER the wait and the second lookup, so its fallback wall
+  // clock would stamp the prompt 1-3 s late - earlier than a quick reply's
+  // transcript time. Capture the time just BEFORE the wait, retry path
+  // only, and pass it as createdAt; when no retry ran, pass nothing and
+  // those writes stay byte-identical. The second lookup's window check
+  // still uses a fresh deps.now().
+  let retryCreatedAt: string | undefined;
   if (eff.kind === "peer" && config.daemonUrl !== undefined) {
     const headerFrom = parseEnvelope(stripLeadingReminders(input.prompt ?? ""))?.from;
     if (headerFrom !== undefined) {
       if (config.sessionName === undefined) {
         verify = "unchecked"; // the destination cannot be proven
       } else {
-        const res = await fetchOutbox(config.daemonUrl, headerFrom);
+        const sessionName = config.sessionName;
+        let res = await fetchOutbox(config.daemonUrl, headerFrom);
         if (res.ok) {
-          const sessionName = config.sessionName;
-          const hit = res.entries.find((e) =>
+          let hit = res.entries.find((e) =>
             matchesOutboxEntry(e, sessionName, input.prompt ?? "", deps.now()),
           );
+          // ADR-0026 d3 (slice C): ONE retry. 45% of checked peer messages
+          // to Codex seats log unverified - the delivery stamp seems to land
+          // just after we look. A lookup that ANSWERED but found no match
+          // waits 1 s and asks once more, recomputing the time window with a
+          // FRESH now; the FINAL result decides verify and outbox_id. A
+          // failed second lookup after an ok first stays unverified and
+          // logs miss (done-when 3). The wait is injectable so unit tests
+          // never sleep (done-when 4); verification stays SHADOW MODE.
+          if (hit === undefined) {
+            retryCreatedAt = deps.now(); // the pre-wait time: this run's message time
+            await (deps.wait ?? sleepMs)(1000);
+            const res2 = await fetchOutbox(config.daemonUrl, headerFrom);
+            if (res2.ok) {
+              res = res2;
+              hit = res2.entries.find((e) =>
+                matchesOutboxEntry(e, sessionName, input.prompt ?? "", deps.now()),
+              );
+            }
+            verifyRetry = hit !== undefined ? "hit" : "miss";
+          }
           // T22: an envelope naming THIS seat is its own scheduled wake, not
           // a peer write - classify it "self" instead of blending it into
           // "verified". It still takes a matching daemon record (self to self,
@@ -758,6 +810,8 @@ async function promptSteps(
           // the difference (counts + one character class, never text) to
           // settle the delivery-wrapper hypothesis. verify is unchanged:
           // a near-miss stays unverified, and nothing gains verification.
+          // ADR-0026 d3: logged only after the FINAL miss, against the last
+          // lookup that ANSWERED (done-when 2).
           if (hit === undefined) {
             const promptTrim = trimTrailing(input.prompt ?? "");
             const near = res.entries.find(
@@ -778,6 +832,7 @@ async function promptSteps(
             }
           }
         } else {
+          // A failed FIRST lookup stays unchecked, no retry (done-when 3).
           verify = "unchecked";
         }
       }
@@ -792,6 +847,9 @@ async function promptSteps(
       ...(eff.to !== undefined ? { to: eff.to } : {}),
       ...(eff.fanout !== undefined ? { fanout: eff.fanout } : {}),
       ...(input.claudeSessionId !== undefined ? { claudeSessionId: input.claudeSessionId } : {}),
+      // Architect fix 1 (17:48Z): retry path only - the prompt's message
+      // time is the pre-wait capture; no retry, no createdAt, byte-identical.
+      ...(retryCreatedAt !== undefined ? { createdAt: retryCreatedAt } : {}),
       ...(verify === "verified" || verify === "self"
         ? { senderVerified: true, ...(outboxId !== undefined ? { outboxId } : {}) }
         : verify === "unverified"
@@ -807,7 +865,12 @@ async function promptSteps(
     await profileWrite(eff.content, config, deps);
   }
   if (verify === undefined || out.action === "skipped") return out;
-  return { ...out, verify, ...(nudgeInfo !== null ? { nudge: nudgeInfo } : {}) };
+  return {
+    ...out,
+    verify,
+    ...(verifyRetry !== undefined ? { verifyRetry } : {}),
+    ...(nudgeInfo !== null ? { nudge: nudgeInfo } : {}),
+  };
 }
 
 /** Entry point: never throws (S1); any escape becomes a log line + skipped. */

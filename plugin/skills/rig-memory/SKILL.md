@@ -94,6 +94,9 @@ How to read all of these:
 - **"N files it names changed since"** on an entry means its files moved on after it was
   written. Check them before acting on it.
 - **Superseded, retired or used** entries are history, not something to act on.
+- **"Ended entries may be included"** (claim pointer) or **"may be shown without their mark"**
+  (`search`) means the check for ended entries did not finish, so a retired decision can look
+  current. Confirm it is still in force before acting on it.
 
 ## What counts as an approval
 

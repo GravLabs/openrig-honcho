@@ -1159,6 +1159,72 @@ describe("v0.6.4 S1c (ADR-0024 D5 next-turn notes)", () => {
 // closed-row set ONCE and gives the same set to both sections. A counter
 // closedFor that answers differently on each call proves it: the entry must
 // land in exactly one section, and the lookup must happen exactly once.
+// v0.6.5 slice B (ADR-0026 decision 2): the tool's event line carries
+// noted: 1 when the call saved a next-turn note - the pair to the recall
+// hook's notes: <count>, so the two-week check reads "saved" and "arrived"
+// from the same log. Counts only, never text.
+describe("v0.6.5 B (ADR-0026 d2): the tool event line carries noted: 1", () => {
+  test("(d) a call that saved a note carries noted: 1; one that saved none carries no field", async () => {
+    const fake = await startFakeHoncho();
+    const dir = makeTempDir("mcp-test-");
+    const h = start(baseEnv(dir, fake, { HONCHO_OBSERVE_OTHERS: "true" }));
+    try {
+      await h.init();
+      const logLines = (): Record<string, unknown>[] =>
+        readFileSync(join(dir, "log", `${WS}.log`), "utf8")
+          .trim()
+          .split("\n")
+          .map((l: string) => JSON.parse(l) as Record<string, unknown>);
+      // a refusal that saves a note: its tool line carries noted: 1
+      const bad = await h.rpc(2, "tools/call", {
+        name: "remember",
+        arguments: { fact: "attempt", supersedes: "d-11111111" } });
+      expect(bad.result.isError).toBe(true);
+      const badEv = logLines().find((l: Record<string, unknown>) => l.event === "tool:remember");
+      expect(badEv).toBeDefined();
+      expect(badEv?.noted).toBe(1);
+      // a plain success saves none: no noted field on its line
+      const ok = await h.rpc(3, "tools/call", { name: "remember", arguments: { fact: "plain fact" } });
+      expect(textOf(ok)).toContain("remembered in");
+      const okEvs = logLines().filter((l: Record<string, unknown>) => l.event === "tool:remember");
+      expect(okEvs[okEvs.length - 1]?.noted).toBeUndefined();
+    } finally {
+      const cl = await h.close();
+      expect(cl.err).toBe("");
+      await fake.stop();
+    }
+  });
+
+  test("(e) v0.6.5 B fix 2: an unwritable notes path gives no noted field, and the call still succeeds", async () => {
+    const fake = await startFakeHoncho();
+    const dir = makeTempDir("mcp-test-");
+    const h = start(baseEnv(dir, fake, { HONCHO_OBSERVE_OTHERS: "true" }));
+    try {
+      await h.init();
+      // a FILE where the seats directory belongs: appendNote's mkdir throws
+      // inside its own catch - the note is NOT on disk, so noted must stay
+      // ABSENT (noted: 1 means SAVED, fix 2) while the call still answers
+      mkdirSync(join(dir, WS), { recursive: true });
+      writeFileSync(join(dir, WS, "seats"), "not a directory");
+      const bad = await h.rpc(2, "tools/call", {
+        name: "remember",
+        arguments: { fact: "attempt", supersedes: "d-11111111" } });
+      expect(bad.result.isError).toBe(true); // the refusal still answers
+      const ev = readFileSync(join(dir, "log", `${WS}.log`), "utf8")
+        .trim()
+        .split("\n")
+        .map((l: string) => JSON.parse(l) as Record<string, unknown>)
+        .find((l: Record<string, unknown>) => l.event === "tool:remember");
+      expect(ev).toBeDefined();
+      expect(ev?.noted).toBeUndefined();
+    } finally {
+      const cl = await h.close();
+      expect(cl.err).toBe("");
+      await fake.stop();
+    }
+  });
+});
+
 describe("R30 F-1: ask shares one closed-row set", () => {
   const QF = "qitem-20261207040000-0123456789abcdef";
   const MID = String.fromCharCode(0xb7); // the header grammar's separator

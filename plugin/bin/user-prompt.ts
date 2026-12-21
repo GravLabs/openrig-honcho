@@ -116,6 +116,10 @@ async function main(): Promise<void> {
         ...(out.action !== "skipped" ? { session: out.session, n_msgs: out.n_msgs } : {}),
         ...("routine" in out && out.routine === true ? { routine: 1 } : {}), // T21 (E5b)
         ...(out.action !== "skipped" && out.verify !== undefined ? { verify: out.verify } : {}),
+        // ADR-0026 d3 (slice C): the retry result rides the same line.
+        ...(out.action !== "skipped" && out.verifyRetry !== undefined
+          ? { verify_retry: out.verifyRetry }
+          : {}),
         ...(out.action === "spooled" && out.error_class !== undefined
           ? { error_class: out.error_class }
           : {}),

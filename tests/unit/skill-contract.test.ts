@@ -78,8 +78,10 @@ describe("rig-memory skill: frontmatter and size", () => {
     expect(fm.description.startsWith("Use ")).toBe(true);
     expect(fm.description.length).toBeLessThanOrEqual(1024);
   });
-  test("the body stays within its word budget (1,100; it was 1,361 before v0.5.12)", () => {
-    expect(body().split(/\s+/).filter(Boolean).length).toBeLessThanOrEqual(1100);
+  // Owner, 2026-12-21: accuracy comes before a hard word limit. This guards
+  // against bloat only; raise it when a true, needed line does not fit.
+  test("the body stays within its word budget (1,200; it was 1,361 before v0.5.12)", () => {
+    expect(body().split(/\s+/).filter(Boolean).length).toBeLessThanOrEqual(1200);
   });
 });
 

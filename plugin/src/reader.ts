@@ -96,6 +96,14 @@ export interface LedgerPairRead {
   capped: boolean;
   /** the server's total for the pair (0 when failed or never answered) */
   total: number;
+  /**
+   * v0.6.5 (ADR-0026 d1): the FIRST page itself failed - the ruled silent
+   * empty read above, now DISTINGUISHABLE from an empty ledger. Only a
+   * failed first page sets it (a later page failing is capped, as T26);
+   * every other caller keeps today's behaviour and may ignore it. The
+   * search marks line is why it exists.
+   */
+  failed?: boolean;
 }
 
 /**
@@ -128,9 +136,13 @@ export async function fetchLedgerPair(
       page,
     });
     if (!r.ok) {
-      // first page: the ruled empty read; a LATER page failing means items
-      // that exist were never reached - partial, and it must say so (T26).
-      return page === 1 ? { items: [], capped: false, total: 0 } : { items, capped: true, total };
+      // first page: the ruled empty read, now saying failed:true so the
+      // search can distinguish it from an empty ledger (ADR-0026 d1); a
+      // LATER page failing means items that exist were never reached -
+      // partial, and it must say so (T26).
+      return page === 1
+        ? { items: [], capped: false, total: 0, failed: true }
+        : { items, capped: true, total };
     }
     if (typeof r.data.total === "number" && Number.isFinite(r.data.total)) {
       total = r.data.total;

@@ -432,6 +432,14 @@ export async function searchSnapshot(
   total: number;
   unfinished: number;
   wallHit: boolean;
+  /**
+   * v0.6.5 (ADR-0026 d1): the marks read gets its OWN state - undefined
+   * when no leader (no marks job at all), else "ok" | "failed" | "wall" |
+   * "capped". total/unfinished count CONTENT calls only (the pairs and the
+   * message search), so a healthy leader-rig search no longer says
+   * "search incomplete" with nothing missing.
+   */
+  marksState: "ok" | "failed" | "wall" | "capped" | undefined;
 }> {
   const mission = normalizeMission(readRigMission(config.stateDir, config.workspace).mission);
   // the server names scope peers scope.<scope> (missions.scopeFor, same as
@@ -486,9 +494,13 @@ export async function searchSnapshot(
   // entries live there now) inside the same wall; late or failed means
   // simply no marks, never a worse answer.
   let superseded: Map<string, string> | undefined;
+  // v0.6.5 (ADR-0026 d1): the marks job rides the SAME wall but is NOT a
+  // content call - it keeps its own state and never enters total/unfinished
+  const marksJobs: Promise<void>[] = [];
+  let marksRaw: "pending" | "ok" | "failed" | "capped" = "pending";
   if (config.leaderPeer !== undefined) {
     const leaderPeer = config.leaderPeer;
-    jobs.push(
+    marksJobs.push(
       (async () => {
         try {
           const pair = await fetchLedgerPair(client, leaderPeer);
@@ -500,14 +512,27 @@ export async function searchSnapshot(
               ? await closedRows(config.stateDir, config.workspace, ends, config.daemonUrl, { lookup: closedLookup })
               : undefined;
           superseded = supersededMap(es, closed);
+          // v0.6.5 fix 1 (architect 16:41Z): the state is FINAL only after
+          // superseded is assigned - a wall firing during the closedRows
+          // lookup must read "wall" (marks missing, line says so), never
+          // "ok" with the marks silently absent. Until then: pending.
+          marksRaw = pair.failed === true ? "failed" : pair.capped === true ? "capped" : "ok";
         } catch {
+          marksRaw = "failed";
           // no marks
         }
       })(),
     );
   }
-  const total = jobs.length;
-  const wallHit = !(await settledWithin(jobs, wallMs));
+  const total = jobs.length; // CONTENT calls only (ADR-0026 d1)
+  const wallHit = !(await settledWithin([...jobs, ...marksJobs], wallMs));
+  const marksState =
+    config.leaderPeer === undefined
+      ? undefined
+      : marksRaw === "pending"
+        ? // the wall did not fire: every job settled, so this is unreachable
+          (wallHit ? "wall" : "ok")
+        : marksRaw;
   // V2: tag per SLOT while the pair index is still known (finishedMem.flat()
   // would lose it): the ledger pair by entry kind, plain pairs are conclusions.
   let finishedPairs = 0;
@@ -522,7 +547,7 @@ export async function searchSnapshot(
   });
   const messages = msgs ?? [];
   const unfinished = total - (finishedPairs + (msgs !== undefined ? 1 : 0));
-  return { memories, messages, superseded, total, unfinished, wallHit };
+  return { memories, messages, superseded, total, unfinished, wallHit, marksState };
 }
 
 async function callSearch(deps: McpDeps, args: Record<string, unknown>): Promise<CallOutcome> {
@@ -537,7 +562,7 @@ async function callSearch(deps: McpDeps, args: Record<string, unknown>): Promise
   const aboutRaw = typeof args.about === "string" ? args.about.trim() : "";
   const about = aboutRaw === "" ? undefined : redact(aboutRaw).text;
   const snap = await searchSnapshot(client, config, query, about, SEARCH_WALL_MS);
-  const { memories, messages, superseded, total, unfinished, wallHit } = snap;
+  const { memories, messages, superseded, total, unfinished, wallHit, marksState } = snap;
   const logExtra = {
     n_items: memories.length,
     n_msgs: messages.length,
@@ -586,8 +611,23 @@ async function callSearch(deps: McpDeps, args: Record<string, unknown>): Promise
     lines.push(...x3(redact(String(m.content ?? "")).text.slice(0, SEARCH_MSG_SNIPPET)).split("\n"));
   }
   let text = lines.join("\n");
-  if (unfinished > 0) text += `\n(search incomplete: ${total - unfinished} of ${total} calls returned)`;
-  return { res: textResult(text), refused: false, logExtra };
+  // v0.6.5 (ADR-0026 d1): the lines the tool itself appends, declared for
+  // noteWarningFor (fix 2, architect 16:41Z): result text quoting a marker
+  // is not a warning, and BOTH lines are notes when both are present.
+  const ownLines: string[] = [];
+  if (unfinished > 0) {
+    const l = `(search incomplete: ${total - unfinished} of ${total} calls returned)`;
+    text += `\n${l}`;
+    ownLines.push(l);
+  }
+  // a marks read that failed, hit the wall or was capped gets ONE SEPARATE
+  // line - the old count hid it behind the false "search incomplete".
+  if (marksState !== undefined && marksState !== "ok") {
+    const l = "(ended entries may be shown without their mark)";
+    text += `\n${l}`;
+    ownLines.push(l);
+  }
+  return { res: textResult(text), refused: false, logExtra, ownLines };
 }
 
 /**
@@ -782,23 +822,43 @@ const NOTE_SUCCESS_MARKERS = [
   "decision message spooled",
   "decision message not recorded",
   "search incomplete:",
+  // v0.6.5 (ADR-0026 d1): the marks line is a next-turn note too
+  "ended entries may be shown without their mark",
   "the kept list is full:",
   "not a pending proposal, ignored",
 ];
 
-async function noteWarningFor(config: Config | null, toolName: string, res: ToolResult): Promise<void> {
-  if (config === null) return;
+async function noteWarningFor(
+  config: Config | null,
+  toolName: string,
+  res: ToolResult,
+  /** v0.6.5 fix 2 (architect 16:41Z): the lines the tool appended itself;
+   * a tool that sets them notes EVERY one (both search lines when both are
+   * present) and never a marker quoted inside result text. */
+  ownLines?: string[],
+): Promise<number> {
+  if (config === null) return 0;
   const text = res.content.length > 0 ? res.content[0].text : "";
-  if (text.trim() === "") return;
-  let warn: string | null = null;
+  if (text.trim() === "") return 0;
+  const warns: string[] = [];
   if (res.isError === true) {
-    if (!NOTE_SKIP_PREFIXES.some((p) => text.startsWith(p))) warn = text;
+    if (!NOTE_SKIP_PREFIXES.some((p) => text.startsWith(p))) warns.push(text);
+  } else if (ownLines !== undefined) {
+    for (const l of ownLines) if (l.trim() !== "") warns.push(l.trim());
   } else {
+    // other tools keep today's behaviour: the first line including a marker
     const line = text.split("\n").find((l) => NOTE_SUCCESS_MARKERS.some((m) => l.includes(m)));
-    if (line !== undefined) warn = line.trim();
+    if (line !== undefined) warns.push(line.trim());
   }
-  if (warn === null) return;
-  await appendNote(config.stateDir, config.workspace, config.peer, `tool ${toolName}: ${warn}`);
+  // v0.6.5 B fix 2 (architect 17:17Z): count only notes that are actually
+  // on disk - appendNote swallows its own failures and now says so
+  let saved = 0;
+  for (const warn of warns) {
+    if (await appendNote(config.stateDir, config.workspace, config.peer, `tool ${toolName}: ${warn}`)) saved++;
+  }
+  // v0.6.5 B (ADR-0026 d2): the count the caller turns into noted: 1 on
+  // this call's event line - the pair to the recall hook's notes: <count>
+  return saved;
 }
 
 async function callRemember(deps: McpDeps, args: Record<string, unknown>): Promise<ToolResult> {
@@ -1181,6 +1241,15 @@ interface CallOutcome {
    * (n_items / n_msgs / partial - the fields the whitelist already has).
    */
   logExtra?: { n_items?: number; n_msgs?: number; partial?: number };
+  /**
+   * v0.6.5 fix 2 (architect 16:41Z): the warning lines the tool APPENDED to
+   * its own reply text, in order (search: the incomplete line and the marks
+   * line). noteWarningFor saves every one of them for such a tool - result
+   * text quoting a marker is not a warning, and both lines are notes
+   * (ADR-0026 d1). Tools that do not set it keep the first-including-line
+   * scan.
+   */
+  ownLines?: string[];
 }
 
 async function handleCall(deps: McpDeps, params: unknown): Promise<CallOutcome> {
@@ -1271,11 +1340,15 @@ export async function handleLine(line: string, deps: McpDeps): Promise<string | 
         const p = (msg.params ?? {}) as { name?: unknown };
         const toolName = typeof p.name === "string" ? p.name : "unknown";
         const t0 = Date.now();
-        const { res, refused, logExtra } = await handleCall(deps, msg.params);
+        const { res, refused, logExtra, ownLines } = await handleCall(deps, msg.params);
         // v0.6.4 S1c: a qualifying warning reply also lands in the seat's
         // notes file, shown once at the start of its next turn (the single
-        // chokepoint every tools/call passes; never fails the call)
-        await noteWarningFor(deps.config, toolName, res);
+        // chokepoint every tools/call passes; never fails the call).
+        // v0.6.5 fix 2: search declares its own appended lines - both are
+        // noted, and quoted markers in result text are not warnings.
+        // v0.6.5 B (ADR-0026 d2): the saved count becomes noted: 1 on this
+        // call's event line - the pair to the recall hook's notes: <count>.
+        const noted = await noteWarningFor(deps.config, toolName, res, ownLines);
         if (deps.config !== null) {
           // O1 (ADR-0017 decision 6): MCP lines gain the seat's session name
           // and, when the daemon knows one, its current in-progress qitem -
@@ -1292,6 +1365,7 @@ export async function handleLine(line: string, deps: McpDeps): Promise<string | 
             ...(deps.config.sessionName !== undefined ? { session: deps.config.sessionName } : {}),
             ...(currentQitem !== null ? { qitem: currentQitem } : {}),
             ...(refused ? { error_class: "refused" } : {}),
+            ...(noted > 0 ? { noted: 1 } : {}), // v0.6.5 B: counts only, never text
             ...(logExtra ?? {}), // T16d: tool:search carries ms + result counts only
           });
         }

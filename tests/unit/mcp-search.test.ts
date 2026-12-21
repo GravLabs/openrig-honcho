@@ -9,10 +9,11 @@ import { makeTempDir } from "../support/tempdir.ts";
 import {  existsSync, readFileSync  } from "node:fs";
 import { join } from "node:path";
 import type { Config } from "../../plugin/src/env.ts";
-import { createClient } from "../../plugin/src/honcho.ts";
-import { handleLine } from "../../plugin/src/mcp.ts";
+import { createClient, type HonchoClient } from "../../plugin/src/honcho.ts";
+import { handleLine, searchSnapshot } from "../../plugin/src/mcp.ts";
 import { renderInjection } from "../../plugin/src/inject.ts";
 import { LEDGER_PEER } from "../../plugin/src/ledger.ts";
+import { notesPath } from "../../plugin/src/notes.ts";
 import { startFakeHoncho, type FakeHoncho } from "../support/fake-honcho.ts";
 
 const WS = "ws";
@@ -402,6 +403,246 @@ describe("v0.6.4 S2 (ADR-0024 D7 based_on)", () => {
       const text = h.textOf(await h.call({ query: "cites" }));
       expect(text).toContain("cites the source");
       expect(text).not.toContain("may be stale");
+    } finally {
+      await h.fake.stop();
+    }
+  });
+});
+
+// v0.6.5 slice A (ADR-0026 decision 1): the search count counts CONTENT
+// calls only - the marks read gets its own state and its own line. The old
+// count included the marks job in total but never as finished, so every
+// search on a leader rig said "search incomplete" with nothing missing.
+describe("v0.6.5 A (ADR-0026 d1): content-only count, marks line of its own", () => {
+  const MARKS_LINE = "(ended entries may be shown without their mark)";
+
+  test("leader set, all calls return: no incomplete line, no note saved, no partial", async () => {
+    const h = await mk({ leader: true });
+    try {
+      h.fake.addConclusion(WS, {
+        content: "we chose sqlite for local storage",
+        observer_id: SELF,
+        observed_id: SELF });
+      h.fake.addConclusion(WS, {
+        content: "[decision d-11111111 · scope mission] run on 868",
+        observer_id: SELF,
+        observed_id: LEDGER_PEER });
+      const r = await h.call({ query: "sqlite" });
+      const text = h.textOf(r);
+      expect(r.result.isError).toBeUndefined();
+      expect(text).toContain("we chose sqlite for local storage");
+      expect(text).not.toContain("search incomplete");
+      expect(text).not.toContain("ended entries may be shown");
+      const ev = h.logLines().find((l) => l.event === "tool:search");
+      expect(ev?.partial).toBeUndefined();
+      // no note saved: nothing matched a NOTE_SUCCESS_MARKERS line
+      expect(existsSync(notesPath(h.dir, WS, SELF))).toBe(false);
+    } finally {
+      await h.fake.stop();
+    }
+  });
+
+  test("leader set, one content call fails: the count is right (3 of 4), no marks line", async () => {
+    const h = await mk({ leader: true });
+    try {
+      h.fake.failPattern("/search", { status: 500 });
+      h.fake.addConclusion(WS, {
+        content: "sqlite was chosen for local storage",
+        observer_id: SELF,
+        observed_id: SELF });
+      const text = h.textOf(await h.call({ query: "sqlite" }));
+      expect(text).toContain("(search incomplete: 3 of 4 calls returned)");
+      expect(text).not.toContain("ended entries may be shown");
+      const ev = h.logLines().find((l) => l.event === "tool:search");
+      expect(ev?.partial).toBe(1);
+    } finally {
+      await h.fake.stop();
+    }
+  });
+
+  test("only the marks read fails: results shown, no incomplete line, one separate line that is a note", async () => {
+    const h = await mk({ leader: true });
+    try {
+      h.fake.failPattern("conclusions/list", { status: 500 });
+      h.fake.addConclusion(WS, {
+        content: "sqlite was chosen for local storage",
+        observer_id: SELF,
+        observed_id: SELF });
+      h.fake.addConclusion(WS, {
+        content: "[decision d-11111111 · scope mission] run on 868",
+        observer_id: SELF,
+        observed_id: LEDGER_PEER });
+      const r = await h.call({ query: "sqlite" });
+      const text = h.textOf(r);
+      expect(r.result.isError).toBeUndefined();
+      expect(text).toContain("sqlite was chosen for local storage");
+      expect(text).not.toContain("search incomplete");
+      expect(text.split("\n").filter((l) => l.includes("ended entries may be shown")).length).toBe(1);
+      // the separate line is a next-turn note too (NOTE_SUCCESS_MARKERS)
+      const notes = existsSync(notesPath(h.dir, WS, SELF))
+        ? readFileSync(notesPath(h.dir, WS, SELF), "utf8")
+        : "";
+      expect(notes).toContain("ended entries may be shown without their mark");
+    } finally {
+      await h.fake.stop();
+    }
+  });
+
+  test("marks read hits the wall: content all returned, the marks line still comes", async () => {
+    const h = await mk({ leader: true, timeoutMs: 5000 }); // client timeout > wall: the wall decides
+    try {
+      h.fake.slowPattern("conclusions/list", 3600);
+      h.fake.addConclusion(WS, {
+        content: "sqlite was chosen for local storage",
+        observer_id: SELF,
+        observed_id: SELF });
+      const text = h.textOf(await h.call({ query: "sqlite" }));
+      expect(text).toContain("sqlite was chosen for local storage");
+      expect(text).not.toContain("search incomplete");
+      expect(text).toContain(MARKS_LINE);
+    } finally {
+      await h.fake.stop(); // releases the pending fake delay
+    }
+  });
+
+  test("marks read capped: the separate line, results still shown", async () => {
+    // stub client: a FULL page with no finite total is the T26 capped shape
+    const fake: FakeHoncho = await startFakeHoncho();
+    const dir = makeTempDir("mcp-search-capped-");
+    try {
+      const config: Config = {
+        enabled: true, url: fake.url, workspace: WS, peer: SELF, observeOthers: false, ownerPeer: "owner",
+        profileWorkspace: null, recordAutomation: true, apiKey: "k", stateDir: dir, timeoutMs: 2000,
+        leaderPeer: SELF };
+      const items = Array.from({ length: 100 }, (_, i) => ({
+        content: `noise ${i}`, observer_id: SELF, observed_id: LEDGER_PEER, created_at: NOW }));
+      const stub = {
+        async queryConclusions() { return { ok: true, data: [] }; },
+        async searchMessages() { return { ok: true, data: [] }; },
+        async listConclusions() { return { ok: true, data: { items, page: 1, size: 100, pages: 0 } }; },
+      } as unknown as HonchoClient;
+      const line = await handleLine(
+        JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "search", arguments: { query: "noise" } } }),
+        { config, client: stub, now: () => NOW },
+      );
+      const text = String((JSON.parse(line as string) as Record<string, any>).result.content[0].text);
+      expect(text).toContain(MARKS_LINE);
+      expect(text).not.toContain("search incomplete");
+    } finally {
+      await fake.stop();
+    }
+  });
+
+  test("all content calls fail on a leader rig: today's error text unchanged", async () => {
+    const h = await mk({ leader: true });
+    try {
+      // mode("500") fails EVERY route (failPattern holds one pattern only):
+      // all content calls AND the marks read fail - the error branch must
+      // still win, with today's text (done-when 4)
+      h.fake.mode("500");
+      const r = await h.call({ query: "sqlite" });
+      expect(r.result.isError).toBe(true);
+      expect(h.textOf(r)).toBe("search failed: nothing returned");
+    } finally {
+      await h.fake.stop();
+    }
+  });
+});
+
+// v0.6.5 slice A fixes (architect 16:41Z): (1) the marks state is final only
+// AFTER superseded is assigned - a wall during the closedRows lookup must
+// read "wall", not "ok" with the marks missing; (2) noteWarningFor for the
+// search tool accepts only the lines the tool appended itself: both of them
+// when both are present, and never a marker quoted inside result text.
+describe("v0.6.5 A fixes (architect 16:41Z)", () => {
+  const MARKS_LINE = "(ended entries may be shown without their mark)";
+
+  test("fix 1: a wall during the closedRows lookup reads WALL, not ok with marks missing", async () => {
+    const fake: FakeHoncho = await startFakeHoncho();
+    const dir = makeTempDir("mcp-search-wallmarks-");
+    try {
+      const client = createClient({ url: fake.url, workspace: WS, apiKey: "k", timeoutMs: 2000 });
+      const config: Config = {
+        enabled: true, url: fake.url, workspace: WS, peer: SELF, observeOthers: false, ownerPeer: "owner",
+        profileWorkspace: null, recordAutomation: true, apiKey: "k", stateDir: dir, timeoutMs: 2000,
+        leaderPeer: SELF,
+        // the SAME fake answers the daemon queue path, slowly: the slow
+        // patterns are checked before the /v3 gate, so /api/queue/<id>
+        // stalls 500 ms while closedRows' own budget (600 ms) has not fired
+        daemonUrl: fake.url };
+      // the ledger read answers; an approval with an ends row makes the
+      // daemon lookup due; every CONTENT call is fast, so the wall fires
+      // while the marks job sits in the closedRows await
+      fake.slowPattern("/api/queue", 500);
+      fake.addConclusion(WS, {
+        content: "sqlite was chosen for local storage",
+        observer_id: SELF,
+        observed_id: SELF });
+      fake.addConclusion(WS, {
+        content: "[approval d-cafe0001 · scope mission · owner 0a1b2c3d · ends qitem-20261221163101-cdc227cfa96943e1] Ship the radio pilot.",
+        observer_id: SELF,
+        observed_id: LEDGER_PEER });
+      // closedRows' own budget (600 ms) always ends before the tool's wall
+      // (3 s), so the wall is injected through searchSnapshot directly
+      const snap = await searchSnapshot(client, config, "sqlite", undefined, 200);
+      expect(snap.wallHit).toBe(true);
+      expect(snap.unfinished).toBe(0); // no incomplete line would print
+      expect(snap.marksState).toBe("wall"); // and the marks line WOULD print
+    } finally {
+      await fake.stop(); // releases the pending slow pattern
+    }
+  });
+
+  test("fix 2a: both warning lines in one reply are BOTH saved as notes", async () => {
+    const fake: FakeHoncho = await startFakeHoncho();
+    const dir = makeTempDir("mcp-search-bothnotes-");
+    try {
+      const config: Config = {
+        enabled: true, url: fake.url, workspace: WS, peer: SELF, observeOthers: false, ownerPeer: "owner",
+        profileWorkspace: null, recordAutomation: true, apiKey: "k", stateDir: dir, timeoutMs: 2000,
+        leaderPeer: SELF };
+      // one content pair fails (whatever the call order: the pairs are
+      // symmetric), the marks read fails: BOTH lines print
+      let qn = 0;
+      const stub = {
+        async queryConclusions() {
+          qn++;
+          if (qn === 2) return { ok: false, kind: "http" };
+          return { ok: true, data: [] };
+        },
+        async searchMessages() { return { ok: true, data: [] }; },
+        async listConclusions() { return { ok: false, kind: "http" }; },
+      } as unknown as HonchoClient;
+      const line = await handleLine(
+        JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "search", arguments: { query: "sqlite" } } }),
+        { config, client: stub, now: () => NOW },
+      );
+      const text = String((JSON.parse(line as string) as Record<string, any>).result.content[0].text);
+      expect(text).toContain("(search incomplete: 3 of 4 calls returned)");
+      expect(text).toContain(MARKS_LINE);
+      // the lambdas are annotated: readFileSync is untyped here (the file's
+      // baseline TS7006s come from exactly this shape), so bare params would
+      // add implicit-any instances to the tsc count
+      const notes = readFileSync(notesPath(dir, WS, SELF), "utf8").split("\n").filter((l: string) => l.trim() !== "");
+      expect(notes.length).toBe(2);
+      expect(notes.some((l: string) => l.includes("tool search: (search incomplete: 3 of 4 calls returned)"))).toBe(true);
+      expect(notes.some((l: string) => l.includes(`tool search: ${MARKS_LINE}`))).toBe(true);
+    } finally {
+      await fake.stop();
+    }
+  });
+
+  test("fix 2b: a marker quoted inside result text is NOT a warning note", async () => {
+    const h = await mk(); // no leader: no tool line can print
+    try {
+      await h.client.addMessages("s1", [
+        { peer_id: "review", content: "sqlite note: search incomplete: 4 of 5 calls returned" },
+      ]);
+      const text = h.textOf(await h.call({ query: "sqlite" }));
+      // the quoted line IS in the reply (as result text), but the tool
+      // appended no warning of its own - so no note may be saved
+      expect(text).toContain("search incomplete: 4 of 5 calls returned");
+      expect(existsSync(notesPath(h.dir, WS, SELF))).toBe(false);
     } finally {
       await h.fake.stop();
     }

@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.6.5 (2026-12-21)
+
+Warnings that are true, and that arrive (ADR-0026). All four changes come from two weeks of use on
+real rigs.
+
+- **`search` no longer says "search incomplete" when nothing is missing.** The count covers the
+  content calls only. If the check for ended entries fails, runs out of time or is cut short, the
+  reply says so on its own line: "ended entries may be shown without their mark".
+- **The claim pointer says it too.** When that check did not finish and the pointer lists a decision
+  or approval, it adds "ended entries may be included". No entry is left out because of it.
+- **Tool warnings reach the next prompt, whoever sent it.** Before, a prompt from the owner, another
+  rig or automation held them back for a later one. The log shows when a warning was saved
+  (`noted`) and how many were printed (`notes`).
+- **Fewer senders logged as unverified.** The delivery record can land just after the hook looks, so
+  the hook now waits a second and looks once more. It logs `verify_retry` as `hit` or `miss`. The
+  wait is in the background hook and never delays a turn, and the message keeps its original time.
+
 ## v0.6.4 (2026-12-07)
 
 Retired stays retired everywhere (ADR-0024, the rest): ended entries are marked where seats ask,
