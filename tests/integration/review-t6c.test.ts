@@ -161,7 +161,10 @@ describe("R-T6c real-server parity (the T6c fake's mirror claims)", () => {
     expect(Array.isArray(body)).toBe(true);
     expect((body as unknown[]).length).toBe(2);
     const e = (body as Array<Record<string, unknown>>)[0] as Record<string, unknown>;
-    expect(Object.keys(e).sort()).toEqual(
+    // Honcho 3.9.0 adds receipt_id (the write's receipt, a string or null);
+    // older lines do not send it. Every other key is unchanged.
+    if ("receipt_id" in e) expect(e.receipt_id === null || typeof e.receipt_id === "string").toBe(true);
+    expect(Object.keys(e).filter((k) => k !== "receipt_id").sort()).toEqual(
       ["content", "created_at", "id", "metadata", "peer_id", "session_id", "token_count", "workspace_id"].sort(),
     );
     expect(e.auto_created).toBeUndefined();

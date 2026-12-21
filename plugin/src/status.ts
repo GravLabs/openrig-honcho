@@ -77,9 +77,10 @@ import { statsFrom, type SeatStats } from "./stats.ts";
 /** The Honcho server version lines this plugin is tested against
  * (ADR-0006 O3; O9 widened 3.5.0-only to two lines; 3.7 added 2026-12-02 after
  * the server moved to 3.7.0; 3.8 added 2026-12-06 ahead of the owner-approved
- * 3.8.0 upgrade (no route the plugin uses changed) - an operator rollback to 3.6.x or 3.5.x stays
- * healthy). */
-export const TESTED_VERSION_LINES = ["3.5", "3.6", "3.7", "3.8"];
+ * 3.8.0 upgrade (no route the plugin uses changed); 3.9 added 2026-12-21 when the server moved to
+ * 3.9.0 (no route the plugin uses changed; queue status gained failed_work_units, shown as is) -
+ * an operator rollback to an older tested line stays healthy). */
+export const TESTED_VERSION_LINES = ["3.5", "3.6", "3.7", "3.8", "3.9"];
 
 /** True when v ends in a full X.Y.Z whose major.minor is a tested line.
  * Parsed, never a suffix match: endsWith("3.5.0") accepted "13.5.0" (O9),

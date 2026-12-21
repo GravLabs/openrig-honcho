@@ -404,7 +404,7 @@ Decisions: [ADR-0003](adr/0003-attribution-and-redaction.md),
 - **Counters** per seat: written, failed, spooled, replayed, dropped, dead,
   sanitized, redactions by kind.
 - **`status`** (tool and `bin/status.ts [--json]`): exits 1 when unhealthy
-  (server unreachable, spool over 80%, server version other than 3.4.0, plugin
+  (server unreachable, spool over 80%, server version off the tested lines, 3.5.x to 3.9.x, plugin
   disabled), so an operator script can use it.
 
 Decision: [ADR-0006](adr/0006-quality-bar.md) O1-O4.

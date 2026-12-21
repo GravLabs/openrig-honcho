@@ -18,7 +18,7 @@ How to install, run and look after the plugin. For what it is, start with the
 
 ## Requirements
 
-- A self-hosted **Honcho v3** server (tested on 3.5 through 3.8), with the deriver
+- A self-hosted **Honcho v3** server (tested on 3.5 through 3.9), with the deriver
   enabled and an embedding model configured. Recall and `search` use Honcho's
   semantic search. Plastic Labs' hosted cloud (`*.honcho.dev`) is refused on
   purpose: this plugin is built for a server you run.
@@ -44,7 +44,7 @@ reuses what was copied then. So:
 Either way, start by copying the plugin from a release tag:
 
 ```bash
-git clone --depth 1 --branch v0.6.5 https://github.com/GravLabs/openrig-honcho
+git clone --depth 1 --branch v0.6.6 https://github.com/GravLabs/openrig-honcho
 cp -r openrig-honcho/plugin <your-rig>/plugins/openrig-honcho
 ```
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.6.6 (2026-12-21)
+
+Honcho 3.9.0 support. No other change.
+
+- **`status` accepts Honcho 3.9.x.** Before, a seat on a 3.9.0 server reported UNHEALTHY with
+  "server version 3.9.0 is not a tested version", although memory worked. No route the plugin uses
+  changed in 3.9.0. Queue status gains `failed_work_units`, which `status` shows as it comes.
+
 ## v0.6.5 (2026-12-21)
 
 Warnings that are true, and that arrive (ADR-0026). All four changes come from two weeks of use on
