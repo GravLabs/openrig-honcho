@@ -110,6 +110,16 @@ export interface LogEvent {
    */
   noted?: number;
   /**
+   * v0.6.7 (owner GO 2026-12-23): log-only done-claim counter on the Stop
+   * run's one line, present ONLY when the final message claims completion
+   * (old lines stay byte-identical). done_claim 1; turn_cmds = command tool
+   * calls this turn, absent when the turn can't be read (Codex);
+   * unverified_done 1 when turn_cmds is 0. Counts only, never text.
+   */
+  done_claim?: number;
+  turn_cmds?: number;
+  unverified_done?: number;
+  /**
    * C2c (ADR-0016, review F4): run-level flags, usually applied through
    * bindEventFields so they land on every line the run writes (O1: a
    * separate harness-unknown EVENT would be a second line).
@@ -216,8 +226,8 @@ export function errorClassFrom(kind: string, status?: number): string {
  * process logs - including the ones library code emits - carries the field.
  * Merging, never replacing; a process binds at most twice.
  */
-const boundFields: Partial<Pick<LogEvent, "harness_unknown" | "no_turn_id" | "model" | "used" | "cited" | "acted" | "notes">> = {};
-export function bindEventFields(fields: Partial<Pick<LogEvent, "harness_unknown" | "no_turn_id" | "model" | "used" | "cited" | "acted" | "notes">>): void {
+const boundFields: Partial<Pick<LogEvent, "harness_unknown" | "no_turn_id" | "model" | "used" | "cited" | "acted" | "notes" | "done_claim" | "turn_cmds" | "unverified_done">> = {};
+export function bindEventFields(fields: Partial<Pick<LogEvent, "harness_unknown" | "no_turn_id" | "model" | "used" | "cited" | "acted" | "notes" | "done_claim" | "turn_cmds" | "unverified_done">>): void {
   for (const [k, v] of Object.entries(fields)) {
     if (v !== undefined) (boundFields as Record<string, number | string>)[k] = v;
   }
@@ -284,6 +294,12 @@ export function logEvent(config: LogTarget, e: LogEvent): void {
     const notesCount = e.notes ?? boundFields.notes;
     if (notesCount !== undefined) line.notes = notesCount;
     if (e.noted !== undefined) line.noted = e.noted;
+    const doneClaim = e.done_claim ?? boundFields.done_claim;
+    if (doneClaim !== undefined) line.done_claim = doneClaim;
+    const turnCmds = e.turn_cmds ?? boundFields.turn_cmds;
+    if (turnCmds !== undefined) line.turn_cmds = turnCmds;
+    const unverifiedDone = e.unverified_done ?? boundFields.unverified_done;
+    if (unverifiedDone !== undefined) line.unverified_done = unverifiedDone;
     const harnessUnknown = e.harness_unknown ?? boundFields.harness_unknown;
     if (harnessUnknown !== undefined) line.harness_unknown = harnessUnknown;
     const noTurnId = e.no_turn_id ?? boundFields.no_turn_id;

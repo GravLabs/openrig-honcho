@@ -306,6 +306,76 @@ export function scanUsedSplit(
   return { cited: cited.sort(), acted: acted.sort() };
 }
 
+// v0.6.7 (owner GO 2026-12-23, docs/research/skill-gotchas-stop-verify-eval-2026-12.md):
+// a LOG-ONLY measure of "claims done or passing with no command run this
+// turn". It never blocks, never prints and adds no turn: the Stop binds its
+// result onto the run's one event line and nothing else reads it.
+/** Whole-word completion claims, case-insensitive. */
+const DONE_WORDS =
+  /\b(done|fixed|pass(?:es|ed|ing)?|green|complete(?:d)?|verified|works now|succeeded|0 fail(?:s|ures?)?)\b/gi;
+/** A claim word preceded closely by a negation is not a claim. */
+const NEGATION = /\b(not|no|never|nothing|isn't|aren't|wasn't|weren't|hasn't|haven't|didn't|doesn't|don't|won't|can't|yet to)\b[^.!?\n]{0,20}$/i;
+/** Tool calls that run a command: the shell, or an execute-style tool. */
+function isCommandTool(name: unknown): boolean {
+  return typeof name === "string" && (name === "Bash" || /execute/i.test(name));
+}
+
+/**
+ * doneClaim: the final message claims completion (any non-negated claim word).
+ * cmds: command tool calls since this turn's prompt, or undefined when the
+ * turn cannot be read (no transcript, as on Codex, or no prompt boundary).
+ */
+export function scanDoneClaim(
+  lastAssistantMessage: string | undefined,
+  preLines: string[] | undefined,
+): { doneClaim: boolean; cmds: number | undefined } {
+  let cmds: number | undefined;
+  // the turn's last assistant text: the claim's fallback source when the
+  // input carries no last_assistant_message (older Claude Code)
+  let turnLastText = "";
+  if (preLines !== undefined) {
+    const lines = preLines.filter((l) => l.trim() !== "");
+    let lastBoundary = -1;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      try {
+        if (isBoundary(JSON.parse(lines[i]) as TEntry)) {
+          lastBoundary = i;
+          break;
+        }
+      } catch {
+        continue; // corrupt line: skipped
+      }
+    }
+    if (lastBoundary >= 0) {
+      cmds = 0;
+      for (let i = lastBoundary + 1; i < lines.length; i++) {
+        try {
+          const e = JSON.parse(lines[i]) as TEntry;
+          if (entryKind(e) !== "assistant") continue;
+          const t = textOf(e);
+          if (t.trim() !== "") turnLastText = t;
+          const c = e.message?.content ?? e.content;
+          if (!Array.isArray(c)) continue;
+          for (const b of c as Array<{ type?: string; name?: unknown }>) {
+            if (b !== null && typeof b === "object" && b.type === "tool_use" && isCommandTool(b.name)) cmds += 1;
+          }
+        } catch {
+          continue;
+        }
+      }
+    }
+  }
+  const text = lastAssistantMessage !== undefined && lastAssistantMessage.trim() !== "" ? lastAssistantMessage : turnLastText;
+  let doneClaim = false;
+  for (const m of text.matchAll(DONE_WORDS)) {
+    if (!NEGATION.test(text.slice(0, m.index))) {
+      doneClaim = true;
+      break;
+    }
+  }
+  return { doneClaim, cmds };
+}
+
 /** used = cited plus acted, for compatibility (ADR-0022 d3 amendment). */
 export function scanUsedIds(
   shown: string[],

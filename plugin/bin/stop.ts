@@ -8,7 +8,7 @@ import { isKillSwitch, loadConfig } from "../src/env.ts";
 import { createClient } from "../src/honcho.ts";
 import { bindEventFields, logConfigProblem, logEvent, modelFromInput } from "../src/log.ts";
 import { takeOnce } from "../src/once.ts";
-import { readTranscriptLines, recordReply, scanUsedSplit, transcriptModel } from "../src/stop.ts";
+import { readTranscriptLines, recordReply, scanDoneClaim, scanUsedSplit, transcriptModel } from "../src/stop.ts";
 import { readShown } from "../src/shown.ts";
 // C2 (ADR-0016): shared stdin seam; Codex Stop records last_assistant_message
 // and never reads the (non-Claude-shaped) transcript - stopHookInput drops
@@ -119,6 +119,20 @@ async function main(): Promise<void> {
       if (cited.length > 0) bindEventFields({ cited });
       if (acted.length > 0) bindEventFields({ acted });
       if (used.length > 0) bindEventFields({ used });
+    }
+    // v0.6.7 (owner GO 2026-12-23): log-only done-claim counter. Fields ride
+    // this run's ONE event line and only when the final message claims
+    // completion, so every other line stays as before. turn_cmds is absent
+    // when the turn can't be read (Codex: no transcript); unverified_done
+    // marks a claim with zero commands this turn. Never blocks, never prints.
+    const dc = scanDoneClaim(
+      typeof input.last_assistant_message === "string" ? input.last_assistant_message : undefined,
+      txLines,
+    );
+    if (dc.doneClaim) {
+      bindEventFields({ done_claim: 1 });
+      if (dc.cmds !== undefined) bindEventFields({ turn_cmds: dc.cmds });
+      if (dc.cmds === 0) bindEventFields({ unverified_done: 1 });
     }
     // F11 (C5f): Codex Stop runs SYNC with a 30 s hook timeout
     // (codexHookGroups), but HONCHO_TIMEOUT_MS bounds each REQUEST, and one

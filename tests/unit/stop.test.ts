@@ -14,7 +14,7 @@ import { join } from "node:path";
 import type { Config } from "../../plugin/src/env.ts";
 import { createClient } from "../../plugin/src/honcho.ts";
 import { readSeatState, seatStatePath } from "../../plugin/src/missions.ts";
-import { recordReply, scanUsedIds, scanUsedSplit, transcriptModel, turnAssistantText } from "../../plugin/src/stop.ts";
+import { readTranscriptLines, recordReply, scanDoneClaim, scanUsedIds, scanUsedSplit, transcriptModel, turnAssistantText } from "../../plugin/src/stop.ts";
 import { recordPrompt } from "../../plugin/src/writer.ts";
 import { startFakeHoncho, type FakeHoncho } from "../support/fake-honcho.ts";
 
@@ -570,6 +570,53 @@ describe("bin/stop.ts as a child process", () => {
     const raw = readFileSync(join(dir, "log", `${WS}.log`), "utf8");
     expect(raw).not.toContain("prose nobody logs"); // redaction: ids only
   });
+
+  // v0.6.7 (owner GO 2026-12-23): log-only done-claim fields, end to end.
+  test("a done claim with no command: done_claim, turn_cmds 0, unverified_done on the one line; no text logged", async () => {
+    const dir = makeTempDir("stop-bin-done-");
+    const tp = transcript(dir, "tx", [uU("prompt", "u1"), a("All tests pass now, secretprose.")]);
+    const r = await run(liveEnv(dir), JSON.stringify({ transcript_path: tp, session_id: "s1", last_assistant_message: "All tests pass now, secretprose." }));
+    expect(r.code).toBe(0);
+    expect(r.out).toBe("");
+    expect(r.err).toBe("");
+    const line = oneLine(dir);
+    expect(line.done_claim).toBe(1);
+    expect(line.turn_cmds).toBe(0);
+    expect(line.unverified_done).toBe(1);
+    expect(readFileSync(join(dir, "log", `${WS}.log`), "utf8")).not.toContain("secretprose");
+  });
+  test("a done claim with a command: turn_cmds counts it, no unverified_done", async () => {
+    const dir = makeTempDir("stop-bin-done-");
+    const tp = transcript(dir, "tx", [uU("prompt", "u1"), A_TOOL, U_TOOL_RESULT, a("Fixed.")]);
+    const r = await run(liveEnv(dir), JSON.stringify({ transcript_path: tp, session_id: "s1", last_assistant_message: "Fixed." }));
+    expect(r.code).toBe(0);
+    const line = oneLine(dir);
+    expect(line.done_claim).toBe(1);
+    expect(line.turn_cmds).toBe(1);
+    expect("unverified_done" in line).toBe(false);
+  });
+  test("no claim: none of the three fields (the line is as before)", async () => {
+    const dir = makeTempDir("stop-bin-done-");
+    const tp = transcript(dir, "tx", [uU("prompt", "u1"), a("Reading the parser next.")]);
+    const r = await run(liveEnv(dir), JSON.stringify({ transcript_path: tp, session_id: "s1", last_assistant_message: "Reading the parser next." }));
+    expect(r.code).toBe(0);
+    const line = oneLine(dir);
+    for (const k of ["done_claim", "turn_cmds", "unverified_done"]) expect(k in line).toBe(false);
+  });
+  test("codex: done_claim only, turn_cmds absent (no transcript)", async () => {
+    const dir = makeTempDir("stop-bin-done-");
+    const r = await run(
+      liveEnv(dir),
+      JSON.stringify({ last_assistant_message: "Done, verified.", session_id: "s", turn_id: "t1" }),
+      ["--harness", "codex"],
+    );
+    expect(r.code).toBe(0);
+    const line = oneLine(dir);
+    expect(line.done_claim).toBe(1);
+    expect("turn_cmds" in line).toBe(false);
+    expect("unverified_done" in line).toBe(false);
+  });
+
 });
 
 // V1 (ADR-0019 decision 1): the Stop path saves ONE local checkpoint line
@@ -641,5 +688,69 @@ describe("recordReply V1 local checkpoint (ADR-0019 d1)", () => {
     } finally {
       await fake.stop();
     }
+  });
+});
+
+// v0.6.7 (owner GO 2026-12-23, docs/research/skill-gotchas-stop-verify-eval-2026-12.md):
+// log-only "done without a command this turn" counter. Never blocks, never prints.
+describe("scanDoneClaim (v0.6.7 log-only counter)", () => {
+  const lines = (dir: string, name: string, ls: string[]): string[] | undefined =>
+    readTranscriptLines(transcript(dir, name, ls));
+  test("a done claim with no command this turn: claim, 0 commands", () => {
+    const dir = makeTempDir("stop-done-");
+    const r = scanDoneClaim("All tests pass now.", lines(dir, "d1", [u("fix it"), a("All tests pass now.")]));
+    expect(r).toEqual({ doneClaim: true, cmds: 0 });
+  });
+  test("a command in this turn is counted", () => {
+    const dir = makeTempDir("stop-done-");
+    const r = scanDoneClaim("Fixed.", lines(dir, "d2", [u("fix it"), A_TOOL, U_TOOL_RESULT, a("Fixed.")]));
+    expect(r).toEqual({ doneClaim: true, cmds: 1 });
+  });
+  test("a command before this turn's prompt does not count", () => {
+    const dir = makeTempDir("stop-done-");
+    const r = scanDoneClaim("Done.", lines(dir, "d3", [u("one"), A_TOOL, U_TOOL_RESULT, a("ran it"), u("two"), a("Done.")]));
+    expect(r).toEqual({ doneClaim: true, cmds: 0 });
+  });
+  test("an execute tool (context-mode) counts as a command; a Read does not", () => {
+    const dir = makeTempDir("stop-done-");
+    const exec = JSON.stringify({ type: "assistant", message: { role: "assistant", content: [
+      { type: "tool_use", name: "mcp__plugin_context-mode_context-mode__ctx_execute", input: { code: "x" } },
+      { type: "tool_use", name: "Read", input: { file_path: "/x" } },
+    ] } });
+    const r = scanDoneClaim("The suite passed.", lines(dir, "d4", [u("go"), exec, U_TOOL_RESULT, a("The suite passed.")]));
+    expect(r).toEqual({ doneClaim: true, cmds: 1 });
+  });
+  test("no completion words: no claim", () => {
+    const dir = makeTempDir("stop-done-");
+    const r = scanDoneClaim("I read the file; next I will change the parser.", lines(dir, "d5", [u("go"), a("x")]));
+    expect(r.doneClaim).toBe(false);
+  });
+  test("a negated claim is not a claim", () => {
+    for (const t of ["The tests are not passing yet.", "This isn't fixed.", "Nothing is done so far.", "It is not complete."]) {
+      expect(scanDoneClaim(t, undefined).doneClaim).toBe(false);
+    }
+  });
+  test("claim words are matched case-insensitively and as whole words", () => {
+    expect(scanDoneClaim("Verdict: PASS", undefined).doneClaim).toBe(true);
+    expect(scanDoneClaim("unit 2298 pass, 0 fail", undefined).doneClaim).toBe(true);
+    expect(scanDoneClaim("the password field", undefined).doneClaim).toBe(false);
+    expect(scanDoneClaim("abandoned branch", undefined).doneClaim).toBe(false);
+  });
+  test("no transcript (Codex): claim from the last message, commands unknown", () => {
+    expect(scanDoneClaim("Done, all green.", undefined)).toEqual({ doneClaim: true, cmds: undefined });
+  });
+  test("no transcript boundary: commands unknown", () => {
+    const dir = makeTempDir("stop-done-");
+    const r = scanDoneClaim("Done.", lines(dir, "d6", [a("Done.")]));
+    expect(r).toEqual({ doneClaim: true, cmds: undefined });
+  });
+  test("no last_assistant_message: the claim is read from the turn's last assistant text", () => {
+    const dir = makeTempDir("stop-done-");
+    const r = scanDoneClaim(undefined, lines(dir, "d7", [u("go"), a("All checks passed.")]));
+    expect(r).toEqual({ doneClaim: true, cmds: 0 });
+  });
+  test("empty or missing last message: no claim", () => {
+    expect(scanDoneClaim(undefined, undefined).doneClaim).toBe(false);
+    expect(scanDoneClaim("   ", undefined).doneClaim).toBe(false);
   });
 });

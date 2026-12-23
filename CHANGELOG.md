@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.6.7 (2026-12-23)
+
+A log-only measure. No behaviour a seat can see changes (ADR-0027).
+
+- **The Stop hook counts "done" claims made without a command.** When a turn's final message claims
+  completion (done, fixed, passes, verified and the like, not negated), the Stop event line gains
+  `done_claim: 1`, `turn_cmds` (command tool calls since the turn's prompt; Claude seats only) and
+  `unverified_done: 1` when that count is 0. Nothing is printed, nothing blocks, no turn is added,
+  and only counts reach the log. Lines without a claim are unchanged.
+
 ## v0.6.6 (2026-12-21)
 
 Honcho 3.9.0 support. No other change.

@@ -30,3 +30,4 @@ Each file records one design decision: the context, what was decided and why, an
 | [0024](0024-v063-retired-stays-retired.md) | v0.6.3 - retired stays retired where seats act | accepted, 2026-12-07 |
 | [0025](0025-stated-expectations-and-invalid-runs.md) | Every run and every slice is judged against what was stated before it ran (INVALID verdict; Expected line per slice) | accepted, 2026-12-11 |
 | [0026](0026-v065-warnings-that-are-true-and-arrive.md) | v0.6.5 - warnings that are true, and that arrive (search count, notes on any prompt, one sender-lookup retry) | accepted, 2026-12-21 |
+| [0027](0027-v067-done-claim-counter.md) | v0.6.7 - a log-only count of "done" claims made without a command (Stop event fields, one-week check) | accepted, 2026-12-23 |
