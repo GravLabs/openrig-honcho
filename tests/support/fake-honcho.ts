@@ -471,7 +471,10 @@ export async function startFakeHoncho(opts?: { version?: string }): Promise<Fake
         return Response.json({ detail: [{ msg: "Input should be less than or equal to 100" }] }, { status: 422 });
       }
       const b = (body ?? {}) as { filters?: Record<string, unknown> };
-      const known = ["observer_id", "observed_id", "session_id"];
+      // K2 (ADR-0028 amendment 1 B): created_at rides as an OBJECT filter
+      // {gte?, lte?} - the incremental-listing shape the measurement proved
+      // live; string comparison of ISO stamps, like the real server.
+      const known = ["observer_id", "observed_id", "session_id", "created_at"];
       for (const k of Object.keys(b.filters ?? {})) {
         if (!known.includes(k)) {
           return Response.json({ detail: `Column '${k}' does not exist on Document` }, { status: 422 });
@@ -479,6 +482,20 @@ export async function startFakeHoncho(opts?: { version?: string }): Promise<Fake
       }
       let items = (state.conclusions.get(w) ?? []).slice() as Array<Record<string, unknown>>;
       for (const [k, v] of Object.entries(b.filters ?? {})) {
+        if (k === "created_at" && typeof v === "object" && v !== null) {
+          const f = v as { gte?: unknown; lte?: unknown };
+          if (typeof f.gte === "string") {
+            items = items.filter(
+              (c) => typeof c.created_at === "string" && (c.created_at as string) >= f.gte,
+            );
+          }
+          if (typeof f.lte === "string") {
+            items = items.filter(
+              (c) => typeof c.created_at === "string" && (c.created_at as string) <= f.lte,
+            );
+          }
+          continue;
+        }
         items = items.filter((c) => c[k] === v);
       }
       if (params.get("reverse") === "true") items = items.reverse();
@@ -653,6 +670,10 @@ export async function startFakeHoncho(opts?: { version?: string }): Promise<Fake
     for (const s of scripted) {
       if (s.statuses.length > 0 && u.pathname.includes(s.pattern) && (s.method === undefined || req.method === s.method)) {
         const st = s.statuses.shift() as number;
+        // K2 (S6): a scripted 200 lets the real route answer - the sequence
+        // then mixes real pages with failed ones. No existing user scripts a
+        // 200 (only scratch.test.ts DELETEs: 409/400/202).
+        if (st === 200) continue;
         return Response.json({ detail: "fake: scripted status" }, { status: st });
       }
     }

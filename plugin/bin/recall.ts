@@ -32,6 +32,9 @@ import { createClient } from "../src/honcho.ts";
 // O2/F-G (ADR-0017): the claim-time pointer, moved to THIS synchronous hook
 // (the async writer's stdout cannot reach the turn).
 import { searchSnapshot } from "../src/mcp.ts";
+import { openIndexRO, query as queryKw } from "../src/kwindex.ts";
+import { isLocked } from "../src/lock.ts";
+import { fuseRrfIds } from "../src/kwfuse.ts";
 import { qitemIdFromNudge } from "../src/nudge.ts";
 import {
   POINTER_BUDGET_MS,
@@ -254,7 +257,9 @@ async function pointerSearchExit(
       apiKey: c.apiKey,
       timeoutMs: c.timeoutMs,
     });
-    const snap = await searchSnapshot(pClient, c, pQuery, undefined, rem, false);
+    // K3 (ADR-0028 d3 + amendment 1 A): the pointer gets the fusion through
+    // the shared searchSnapshot; recall's own path stays unfused until K4.
+    const snap = await searchSnapshot(pClient, c, pQuery, undefined, rem, false, true);
     if (snap.unfinished === snap.total) {
       // v0.6.5 B: the shared exit - pending notes still print (pointer-
       // silent), then this run's one line.
@@ -307,7 +312,7 @@ async function pointerSearchExit(
     if (composed === "") {
       // v0.6.5 B: the shared exit - pending notes still print (pointer-
       // silent), then this run's one line.
-      await finishRun(() => logP({ n_items: count, ...lessonFields }));
+      await finishRun(() => logP({ n_items: count, ...lessonFields, ...(snap.kwHits > 0 ? { kw_hits: snap.kwHits } : {}) }));
     }
     // B10 (ADR-0022 d3, amended after review R27): the ids this pointer
     // showed - the ids of items whose title made it into the block. The
@@ -349,6 +354,8 @@ async function pointerSearchExit(
         pointer: text !== "" ? "shown" : "none",
         n_items: count,
         qitem: nudgeId,
+        // K3: keyword items in the pointer's result, count only, only when > 0
+        ...(snap.kwHits > 0 ? { kw_hits: snap.kwHits } : {}),
         ...lessonFields,
         ...(shownList.length > 0 ? { shown: shownList } : {}),
       });
@@ -683,6 +690,27 @@ async function main(): Promise<void> {
     // costs one section, not the whole block (replaces review's R1 premise -
     // the shared embedding host spiking can no longer switch recall off
     // exactly when it is busy).
+    // K4 (ADR-0028 amendment 1 A/F): keyword-first on the two sender pairs -
+    // the SAME pairs and the SAME question text recall sends to Honcho. Local
+    // and milliseconds, done before the fetches start, so a slow Honcho still
+    // leaves keyword hits inside the wall. Read-only open, skip while a
+    // writer holds the lock; missing/corrupt/locked = no keyword list.
+    const kwItems: { id: string; content: string; at: string; pairIdx: number }[] = [];
+    if (cfg.keyword !== false) {
+      const h = openIndexRO(cfg.stateDir, cfg.workspace, cfg.peer);
+      if (h !== null && !isLocked(h.dir)) {
+        try {
+          [0, 1].forEach((i) => {
+            const p = pairs[i];
+            for (const hit of queryKw(h, `${p.observer}>${p.observed}`, query, 20)) {
+              kwItems.push({ id: hit.id, content: hit.content, at: hit.created_at, pairIdx: i });
+            }
+          });
+        } finally {
+          h.close();
+        }
+      }
+    }
     const results: (Awaited<ReturnType<typeof client.queryConclusions>> | undefined)[] =
       pairs.map(() => undefined);
     const allDone = Promise.all(
@@ -791,7 +819,7 @@ async function main(): Promise<void> {
     const finished = results.filter(
       (r): r is NonNullable<(typeof results)[number]> => r !== undefined,
     );
-    if (wallHit && finished.length === 0) {
+    if (wallHit && finished.length === 0 && kwItems.length === 0) {
       // the abandoned requests die with this process (session-start.ts note)
       // v0.6.5 B: the shared exit - pending notes still print (recall-
       // failure), then this run's one line.
@@ -822,7 +850,26 @@ async function main(): Promise<void> {
         ? r.data.map((c) => ({ id: c.id, content: c.content, at: c.created_at ?? "" }))
         : [];
     };
-    const aboutSender = [...toItems(0), ...toItems(1)];
+    let aboutSender = [...toItems(0), ...toItems(1)];
+    // K4: fuse BEFORE the existing filters (novelty, shown-once, trivia, the
+    // cap, the 2-item rule) so every rule still applies to keyword hits. A
+    // wall hit renders the keyword list plus whatever finished.
+    if (kwItems.length > 0) {
+      const { order } = fuseRrfIds(
+        aboutSender.map((it) => it.id),
+        kwItems.map((it) => it.id),
+      );
+      const byId = new Map(aboutSender.map((it) => [it.id, it]));
+      const kwById = new Map(kwItems.map((it) => [it.id, it]));
+      aboutSender = order.map(
+        (id) =>
+          byId.get(id) ?? {
+            id,
+            content: (kwById.get(id) as { content: string }).content,
+            at: (kwById.get(id) as { at: string }).at,
+          },
+      );
+    }
     const aboutSelf = toItems(2);
     const session = typeof input.session_id === "string" ? input.session_id : "";
     const prev = readSeen(seenPath(cfg));
@@ -841,6 +888,9 @@ async function main(): Promise<void> {
       ...(knownTerms !== undefined ? { knownTerms, novel: true } : {}),
       now: new Date().toISOString(),
     });
+    // K4: keyword items in the RENDERED block, count only, only when > 0.
+    const kwIdSet = new Set(kwItems.map((it) => it.id));
+    const kwHits = view.ids.filter((id) => kwIdSet.has(String(id))).length;
     // decision 7: filter counts on every terminal event, never content.
     const counts = {
       considered: view.counts.considered,
@@ -941,6 +991,7 @@ async function main(): Promise<void> {
         bytes: Buffer.byteLength(view.text),
         n_items: view.ids.length,
         ...counts,
+        ...(kwHits > 0 ? { kw_hits: kwHits } : {}),
         ...(holdout > 0 ? { arm } : {}),
         ...(heldMarker ? { pointer: "held" } : {}),
         ...(injectedList.length > 0 ? { shown: injectedList } : {}),

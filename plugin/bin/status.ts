@@ -59,6 +59,12 @@ function humanLines(
     `spool: live ${sp(st.spool.live)} replay ${sp(st.spool.replay)} dead ${sp(st.spool.dead)}`,
     // O3 item 4 (ADR-0017 decision 4): the outcome collector runs on demand
     `outcomes: ${st.outcomes.last_run_at === null ? "never run" : `last run ${st.outcomes.last_run_at}, ${st.outcomes.records} records`}`,
+    // K6 (ADR-0028 amendment 1 C): the local keyword index health
+    st.keyword.on
+      ? st.keyword.exists
+        ? `keyword index: ${st.keyword.problem === null ? (Object.entries(st.keyword.lag).some(([k, v]) => v !== "unknown" && v !== "0" && parseInt(v, 10) > 24) ? "filling" : "ok") : `PROBLEM - ${st.keyword.problem}`} - rows ${st.keyword.rows}, pairs ${st.keyword.pairs}, ${st.keyword.size_mb} MB at ${st.keyword.path}, last sync ${st.keyword.last_sync ?? "never"}, last reconcile ${st.keyword.last_reconcile ?? "never"}, lag ${Object.entries(st.keyword.lag).map(([k, v]) => `${k}=${v}`).join(" ") || "-"}`
+        : `keyword index: on but no index file yet at ${st.keyword.path}`
+      : `keyword index: off${st.keyword.exists ? ` - files at ${st.keyword.path}, delete them to reclaim` : ""}`,
   ];
   if (st.problems.length > 0) lines.push(`problems: ${st.problems.join("; ")}`);
   for (const l of st.log_tail) {

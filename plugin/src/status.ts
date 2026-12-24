@@ -6,7 +6,7 @@
 // log lines and raw error strings are NEVER re-served - failures leave as
 // error_class only (X1: no secrets, no echoed content).
 
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 
 /** ADR-0021 decision 6 (status line): is Claude Code's own auto-memory off
  * for this folder, and where does that answer come from? N-R26-3 (R26):
@@ -67,6 +67,8 @@ export function autoMemoryState(cwd: string, home: string): AutoMemoryState {
   };
 }
 import { join } from "node:path";
+import { openIndexRO, cursorFor, getMeta } from "./kwindex.ts";
+import { streamsFor } from "./kwsync.ts";
 import type { Config } from "./env.ts";
 import type { HonchoClient } from "./honcho.ts";
 import { readLogTail } from "./log.ts";
@@ -122,6 +124,28 @@ export interface StatusReport {
    * this workspace - a fact, not a failure (it never makes the seat
    * unhealthy). */
   outcomes: { last_run_at: string | null; records: number };
+  /** K6 (ADR-0028 amendment 1 C): the local keyword index health for this
+   * seat. Read-only: status never creates the index. Counts and times only. */
+  keyword: {
+    on: boolean;
+    path: string;
+    exists: boolean;
+    readable: boolean;
+    rows: number;
+    pairs: number;
+    size_mb: number;
+    last_sync: string | null;
+    last_reconcile: string | null;
+    /** per stream key: the newest server created_at minus the stream cursor,
+     * or "unknown" when the server call failed. */
+    lag: Record<string, string>;
+    /** per stream key: when the stream cursor last moved (null never). A
+     * large lag with a cursor that moved within 24 h is FILLING, not a
+     * problem - a fresh install fills oldest-first over many turns. */
+    cursor_moved: Record<string, string | null>;
+    rebuilt_at: string | null;
+    problem: string | null;
+  };
   log_tail: { ts: string; hook: string; event: string; ok: boolean; error_class?: string }[];
   problems: string[];
   healthy: boolean;
@@ -203,6 +227,21 @@ export async function collectStatus(config: Config, client: HonchoClient): Promi
     last_error_class: null,
     queue: null,
     outcomes: { last_run_at: null, records: 0 },
+    keyword: {
+      on: config.keyword !== false,
+      path: join(config.stateDir, config.workspace, "kwindex", `${config.peer}.db`),
+      exists: false,
+      readable: false,
+      rows: 0,
+      pairs: 0,
+      size_mb: 0,
+      last_sync: null,
+      last_reconcile: null,
+      lag: {},
+      cursor_moved: {},
+      rebuilt_at: null,
+      problem: null,
+    },
     log_tail: [],
     problems,
     healthy: true,
@@ -261,6 +300,105 @@ export async function collectStatus(config: Config, client: HonchoClient): Promi
   }
 
   report.outcomes = outcomeStat(outcomesFile(config.stateDir, config.workspace));
+
+  // K6: the keyword index health. Read-only open; never creates anything.
+  {
+    const kw = report.keyword;
+    kw.exists = existsSync(kw.path);
+    if (kw.exists) {
+      try {
+        kw.size_mb = Math.round((statSync(kw.path).size / 1_000_000) * 10) / 10;
+      } catch {
+        kw.size_mb = 0;
+      }
+      const h = openIndexRO(config.stateDir, config.workspace, config.peer);
+      kw.readable = h !== null;
+      if (h !== null) {
+        try {
+          kw.rows = (h.db.query("SELECT count(*) AS n FROM c").get() as { n: number }).n;
+          kw.pairs = (h.db.query("SELECT count(DISTINCT pair) AS n FROM c").get() as { n: number }).n;
+          kw.last_reconcile = getMeta(h, "last_reconcile");
+          for (const st of streamsFor(config)) {
+            const cur = cursorFor(h, st.key);
+            kw.lag[st.key] = cur === null ? "unknown" : "";
+            kw.cursor_moved[st.key] = getMeta(h, `cursor_moved:${st.key}`);
+          }
+        } catch {
+          // a half-read index still reports what it gave
+        }
+        h.close();
+      }
+      // newest corrupt copy, if any
+      try {
+        const dir = join(config.stateDir, config.workspace, "kwindex");
+        const copies = readdirSync(dir)
+          .filter((f: string) => f.startsWith(`${config.peer}.db.corrupt-`))
+          .map((f: string) => join(dir, f))
+          .sort();
+        if (copies.length > 0) kw.rebuilt_at = statSync(copies[copies.length - 1]).mtime.toISOString();
+      } catch {
+        // never throws
+      }
+    }
+    // last sync: the newest kwsync line in this seat's log
+    try {
+      const log = readFileSync(join(config.stateDir, "log", `${config.workspace}.log`), "utf8");
+      let last: string | null = null;
+      for (const line of log.split("\n")) {
+        if (line.trim() === "") continue;
+        try {
+          const o = JSON.parse(line) as { hook?: string; ts?: string };
+          if (o.hook === "kwsync" && typeof o.ts === "string") last = o.ts;
+        } catch {
+          // skip
+        }
+      }
+      kw.last_sync = last;
+    } catch {
+      kw.last_sync = null;
+    }
+    // lag per stream: one size=1 reverse list per stream, inside the budget
+    if (kw.on && kw.readable) {
+      for (const st of streamsFor(config)) {
+        const cur = cursorFor(openIndexRO(config.stateDir, config.workspace, config.peer)!, st.key);
+        try {
+          const r = await client.listConclusions({
+            filters: { observer_id: st.observer },
+            size: 1,
+            reverse: true,
+          });
+          const newest = r.ok && r.data.items.length > 0 ? String(r.data.items[0].created_at ?? "") : "";
+          if (cur === null || newest === "") kw.lag[st.key] = "unknown";
+          else {
+            const ms = Date.parse(newest) - Date.parse(cur.created_at);
+            kw.lag[st.key] = ms <= 0 ? "0" : `${Math.round(ms / 3_600_000)}h`;
+          }
+        } catch {
+          kw.lag[st.key] = "unknown";
+        }
+      }
+    }
+    // verdict: a problem only when the switch is ON and something is wrong
+    if (kw.on) {
+      if (kw.exists && !kw.readable) kw.problem = "index unreadable";
+      else if (!kw.exists && report.counters.written > 0 && kw.last_sync === null)
+        kw.problem = "no sync in the last 24 h";
+      else if (kw.last_sync !== null && Date.now() - Date.parse(kw.last_sync) > 86_400_000 && report.counters.written > 0)
+        kw.problem = "no sync in the last 24 h";
+      else {
+        // architect rule 15:54Z: a large lag is a problem ONLY while the
+        // stream cursor has not moved in the last 24 h; while it moves the
+        // index is filling and stays ok.
+        const lagged = Object.entries(kw.lag).filter(([, v]) => v !== "unknown" && v !== "0" && parseInt(v, 10) > 24);
+        const stuck = lagged.find(([k]) => {
+          const moved = kw.cursor_moved[k];
+          return moved === null || Date.now() - Date.parse(moved) > 86_400_000;
+        });
+        if (stuck !== undefined) kw.problem = `lag over 24 h on ${stuck[0]}`;
+      }
+      if (kw.problem !== null) problems.push(`keyword index: ${kw.problem}`);
+    }
+  }
 
   report.log_tail = readLogTail(config, 5);
 

@@ -16,6 +16,8 @@ import { readSeatState, seatStatePath, setContextStart } from "../src/missions.t
 import { takeOnce } from "../src/once.ts";
 import { parseShownList, recordShown } from "../src/shown.ts";
 import { buildInjection, type ContinuityStats } from "../src/reader.ts";
+// K2 (ADR-0028 amendment 1 C): the bounded keyword-index catch-up step.
+import { join } from "node:path";
 import type { InjectionSource } from "../src/inject.ts";
 // C2 (ADR-0016): stdin, harness and output shape come from the shared seam.
 import { readStdin, resolveHarness, sessionStartSource, writeHookJson } from "../src/harness.ts";
@@ -138,6 +140,22 @@ async function main(): Promise<void> {
     }
     if (text !== "") {
       writeHookJson("SessionStart", text);
+    }
+    // K2 (ADR-0028 amendment 1 C + the detached-runner fix): the bounded
+    // catch-up step runs OUT OF PROCESS, spawned AFTER the digest is printed
+    // - this hook is synchronous for the seat, so an inline step would add
+    // up to seconds to every session start. The child loads config exactly
+    // as this hook does (the hook's own argv flags ride along, so a Codex
+    // seat's --settings file is found) and logs the result on its own line.
+    // The lock makes overlapping runs skip. HONCHO_KEYWORD=off: no spawn at
+    // all (no index file created).
+    if (cfg.keyword !== false) {
+      const child = Bun.spawn([process.execPath, join(import.meta.dir, "kwsync-run.ts"), ...process.argv.slice(2)], {
+        detached: true,
+        stdio: ["ignore", "ignore", "ignore"],
+        env: process.env,
+      });
+      child.unref();
     }
     // fix 19:50Z #3: the HONCHO session name (as the writer logs it), not the
     // Claude session id - buildInjection's resolveSession just set it.

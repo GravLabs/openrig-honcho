@@ -463,6 +463,7 @@ describe("R-T7b bin silent paths", () => {
           HOME: dir,
           HONCHO_STATE_DIR: dir,
           HONCHO_URL: fake.url,
+          HONCHO_KEYWORD: "off",
           HONCHO_WORKSPACE: WS,
           HONCHO_PEER: "build",
           HONCHO_TIMEOUT_MS: "1000" },

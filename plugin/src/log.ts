@@ -12,7 +12,7 @@ import { join } from "node:path";
 // (X1: no secrets; error_class names the failure shape, not its text).
 // Rotated past 5 MB: .log -> .1 -> .2 -> .3, .3 dropped. 0600 file, 0700 dir.
 
-export type LogHook = "session-start" | "user-prompt" | "recall" | "stop" | "mcp";
+export type LogHook = "session-start" | "user-prompt" | "recall" | "stop" | "mcp" | "kwsync";
 
 export interface LogEvent {
   hook: LogHook;
@@ -164,6 +164,27 @@ export interface LogEvent {
    */
   verify_retry?: "hit" | "miss";
   /**
+   * K2 (ADR-0028 d2): the keyword-index sync result on the run's one line -
+   * kw_synced is the rows the step added (present only when > 0),
+   * kw_sync_skip names why the step did no index work (locked | budget |
+   * error). Absent together when the step ran and added nothing, so old
+   * lines stay byte-identical.
+   */
+  kw_synced?: number;
+  /** K3 (ADR-0028 d3): keyword items in the final search/pointer result -
+   * a count, never content; present only when > 0. */
+  kw_hits?: number;
+  /** K5 (ADR-0028 amendment 1 C): lifecycle counts on the kwsync line -
+   * rows the reconcile deleted, rows a dead scope dropped, and 1 when a
+   * corrupt index was renamed aside and rebuilt. Counts only. */
+  kw_reconciled?: number;
+  kw_dropped_scope?: number;
+  kw_rebuilt?: number;
+  /** K5b (R45 F-R45-1): 1 when a reconcile pass finished but its seen count
+   * fell short of the server total - nothing was deleted, the pass restarts. */
+  kw_reconcile_incomplete?: number;
+  kw_sync_skip?: "locked" | "budget" | "error";
+  /**
    * T19b (ADR-0014 decision 1): the continuity digest ran at this start -
    * the moment it is for, plus per-part COUNTS (X1: never content, never
    * ids). Present only on the digest path, so old log lines stay identical.
@@ -311,6 +332,13 @@ export function logEvent(config: LogTarget, e: LogEvent): void {
     if (e.routine !== undefined) line.routine = e.routine;
     if (e.verify !== undefined) line.verify = e.verify;
     if (e.verify_retry !== undefined) line.verify_retry = e.verify_retry;
+    if (e.kw_synced !== undefined) line.kw_synced = e.kw_synced;
+    if (e.kw_hits !== undefined) line.kw_hits = e.kw_hits;
+    if (e.kw_reconciled !== undefined) line.kw_reconciled = e.kw_reconciled;
+    if (e.kw_dropped_scope !== undefined) line.kw_dropped_scope = e.kw_dropped_scope;
+    if (e.kw_rebuilt !== undefined) line.kw_rebuilt = e.kw_rebuilt;
+    if (e.kw_reconcile_incomplete !== undefined) line.kw_reconcile_incomplete = e.kw_reconcile_incomplete;
+    if (e.kw_sync_skip !== undefined) line.kw_sync_skip = e.kw_sync_skip;
     if (e.moment !== undefined) line.moment = e.moment;
     if (e.n_open !== undefined) line.n_open = e.n_open;
     if (e.n_decisions !== undefined) line.n_decisions = e.n_decisions;

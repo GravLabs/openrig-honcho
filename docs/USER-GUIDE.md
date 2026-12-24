@@ -44,7 +44,7 @@ reuses what was copied then. So:
 Either way, start by copying the plugin from a release tag:
 
 ```bash
-git clone --depth 1 --branch v0.6.7 https://github.com/GravLabs/openrig-honcho
+git clone --depth 1 --branch v0.6.8 https://github.com/GravLabs/openrig-honcho
 cp -r openrig-honcho/plugin <your-rig>/plugins/openrig-honcho
 ```
 
@@ -237,6 +237,7 @@ off and writes the reason, never the value, to `<state dir>/log/_config.log`.
 | `HONCHO_STATE_DIR` | `~/.openrig-honcho` | The active mission, seat state, held messages and logs. |
 | `HONCHO_TIMEOUT_MS` | `3000` | Per-request timeout, 1 to 60000. |
 | `HONCHO_RECALL` | on | `off` turns off only the recall block. |
+| `HONCHO_KEYWORD` | on | The local keyword index (v0.6.8, ADR-0028): each seat keeps a small SQLite copy of the memory its `search` and recall read, filled in the background after each turn, and adds exact-word matches to Honcho's results. `off` turns off the index and its fusion; the files stay at `<HONCHO_STATE_DIR>/<workspace>/kwindex/` until you delete them. |
 | `HONCHO_RECALL_MAX_DISTANCE` | `0.45` | How close a memory must be to the message to be recalled, 0.05 to 1. Higher lets in less related memories. |
 | `HONCHO_RECALL_HOLDOUT` | `0` | Measurement knob (ADR-0013): the share of eligible recall blocks that are computed and logged but not shown, so memory's effect can be compared against what a seat does anyway. A number 0 to 0.9; the same message always takes the same arm. `0` shows every block, as today. |
 | `HONCHO_DIGEST` | on | `off` keeps the old session-start block instead of the continuity digest. |

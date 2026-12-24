@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.6.8 (2026-12-24)
+
+A local keyword index beside Honcho's semantic search (ADR-0028).
+
+- **Exact words now find memory.** Each seat keeps a small local SQLite full-text index of the
+  conclusions its `search` and recall read (its own pair, the mission scope about anyone, the
+  leader's ledger). `search`, the claim pointer and recall merge its hits with Honcho's by
+  reciprocal rank. On the bench, questions with every expected record in the top 10 rose from 42
+  to 44 of 45 (provenance 80% -> 100%, history 60% -> 80%).
+- **Never slows a seat.** The index fills in the background: each turn end and session start
+  spawn a detached sync step that reads at most 10 pages and exits. Keyword queries run first and
+  take milliseconds, so they arrive inside every existing time limit.
+- **Looks after itself.** A weekly, order-independent reconcile drops conclusions deleted on the
+  server (and never a live one), scopes unused for 30 days are dropped, and a corrupt file is
+  renamed aside and rebuilt.
+- **Visible.** `status` shows the index (ok, filling while it first fills, or a problem) and the
+  daily memory report has a short section. Logs carry counts only.
+- **Switch:** `HONCHO_KEYWORD=off` turns it all off; with it off, or with no index yet, output is
+  exactly as in v0.6.7.
+
 ## v0.6.7 (2026-12-23)
 
 A log-only measure. No behaviour a seat can see changes (ADR-0027).

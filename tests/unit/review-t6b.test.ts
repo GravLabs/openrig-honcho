@@ -606,7 +606,7 @@ describe("R-T6b stop bin (silence rules)", () => {
     try {
       const r = await runBin(t.dir, { session_id: "c9", last_assistant_message: "reply from the real bin" }, {
         HOME: "/tmp", PATH: "/usr/bin:/bin",
-        HONCHO_ENABLED: "1", HONCHO_URL: t.fake.url, HONCHO_WORKSPACE: WS,
+        HONCHO_ENABLED: "1", HONCHO_URL: t.fake.url, HONCHO_KEYWORD: "off", HONCHO_WORKSPACE: WS,
         HONCHO_PEER: "lead", HONCHO_OWNER_PEER: "owner", HONCHO_API_KEY: "k",
         HONCHO_STATE_DIR: t.dir });
       expect(r.code).toBe(0);
@@ -630,7 +630,7 @@ describe("R-T6b stop bin (silence rules)", () => {
         stderr: "pipe",
         env: {
           HOME: "/tmp", PATH: "/usr/bin:/bin",
-          HONCHO_ENABLED: "1", HONCHO_URL: t.fake.url, HONCHO_WORKSPACE: WS,
+          HONCHO_ENABLED: "1", HONCHO_URL: t.fake.url, HONCHO_KEYWORD: "off", HONCHO_WORKSPACE: WS,
           HONCHO_PEER: "lead", HONCHO_API_KEY: "k", HONCHO_STATE_DIR: t.dir } });
       const code = await proc.exited;
       expect(code).toBe(0);
@@ -648,7 +648,7 @@ describe("R-T6b stop bin (silence rules)", () => {
     try {
       const r = await runBin(t.dir, { last_assistant_message: "should never ship" }, {
         HOME: "/tmp", PATH: "/usr/bin:/bin",
-        HONCHO_ENABLED: "0", HONCHO_URL: t.fake.url, HONCHO_WORKSPACE: WS,
+        HONCHO_ENABLED: "0", HONCHO_URL: t.fake.url, HONCHO_KEYWORD: "off", HONCHO_WORKSPACE: WS,
         HONCHO_PEER: "lead", HONCHO_API_KEY: "k", HONCHO_STATE_DIR: t.dir });
       expect(r.code).toBe(0);
       expect(r.out).toBe("");

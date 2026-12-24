@@ -34,6 +34,8 @@ import { execSync } from "node:child_process";
 
 /** v0.5.9 (ADR-0006 X5 amended): the one git call site, guard argv included. */
 const GIT_CALL = 'spawnSync("git", ["-c", "core.fsmonitor=false", ...args],';
+/** K2 detached sync: the one allowed spawn( call site shape in the hooks. */
+const KWSYNC_SPAWN = 'spawn([process.execPath, join(import.meta.dir, "kwsync-run.ts"), ...process.argv.slice(2)], {';
 /** R22 F-S1: git options that write files, run programs or move git elsewhere. */
 const GIT_ARG_FORBIDDEN = /["'`](-c|-C|--output(=[^"'`]*)?|-o|--ext-diff|--textconv|--exec-path(=[^"'`]*)?|--git-dir(=[^"'`]*)?|--work-tree(=[^"'`]*)?|--upload-pack(=[^"'`]*)?|core\.[A-Za-z]+=[^"'`]*)["'`]/g;
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
@@ -298,8 +300,17 @@ export function scanRepo(root: string): ScanResult {
       if (before !== ".") fail(rel, lineOf(text, m.index as number), "exec", "bare exec( is forbidden (X5)");
     }
     // no dot-exemption here: Bun.spawn / child_process.spawn are real
-    // subprocesses; only RegExp's .exec( needs the receiver check
-    for (const m of text.matchAll(/\bspawn\s*\(/g)) fail(rel, lineOf(text, m.index as number), "spawn", "spawn( is forbidden (X5)");
+    // subprocesses; only RegExp's .exec( needs the receiver check. The one
+    // named exception (K2 detached sync, architect 2026-12-24): the two
+    // hooks spawn plugin/bin/kwsync-run.ts with the pinned argv and options
+    // below, byte for byte; any other spawn( still fails.
+    const isHookSpawn = rel === "plugin/bin/stop.ts" || rel === "plugin/bin/session-start.ts";
+    for (const m of text.matchAll(/\bspawn\s*\(/g)) {
+      const at = m.index as number;
+      if (!isHookSpawn || !text.slice(at).startsWith(KWSYNC_SPAWN)) {
+        fail(rel, lineOf(text, at), "spawn", "spawn( is forbidden (X5)");
+      }
+    }
     for (const m of text.matchAll(/shell\s*:\s*true/g)) fail(rel, lineOf(text, m.index as number), "shell", "shell: true is forbidden (X5)");
     for (const m of text.matchAll(/\beval\s*\(/g)) {
       const before = text[(m.index as number) - 1];

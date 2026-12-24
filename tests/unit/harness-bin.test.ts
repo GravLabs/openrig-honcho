@@ -58,6 +58,7 @@ const baseEnv = (stateDir: string, ws: string, url: string): Record<string, stri
   HOME: stateDir,
   HONCHO_STATE_DIR: stateDir,
   HONCHO_URL: url,
+  HONCHO_KEYWORD: "off",
   HONCHO_WORKSPACE: ws,
   HONCHO_PEER: "build",
 });

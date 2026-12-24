@@ -9,6 +9,8 @@ import { createClient } from "../src/honcho.ts";
 import { bindEventFields, logConfigProblem, logEvent, modelFromInput } from "../src/log.ts";
 import { takeOnce } from "../src/once.ts";
 import { readTranscriptLines, recordReply, scanDoneClaim, scanUsedSplit, transcriptModel } from "../src/stop.ts";
+// K2 (ADR-0028 d2): the bounded keyword-index sync runs detached (kwsync-run.ts).
+import { join } from "node:path";
 import { readShown } from "../src/shown.ts";
 // C2 (ADR-0016): shared stdin seam; Codex Stop records last_assistant_message
 // and never reads the (non-Claude-shaped) transcript - stopHookInput drops
@@ -185,6 +187,23 @@ async function main(): Promise<void> {
       cfg,
       { client, now: () => new Date().toISOString(), ...(txLines !== undefined ? { lines: txLines } : {}) },
     );
+    // K2 (ADR-0028 d2 + the detached-runner fix): the bounded keyword-index
+    // sync runs OUT OF PROCESS, spawned after the reply is recorded - the
+    // hook exits at once and never waits for it (SessionStart and the Codex
+    // Stop are synchronous for the seat, so an inline step would add up to
+    // seconds to every session start / turn end). The child loads config
+    // exactly as this hook does - the hook's own argv flags ride along, so a
+    // Codex seat's --settings file is found - and logs the result on its own
+    // line. The lock makes overlapping runs skip. HONCHO_KEYWORD=off: no
+    // spawn at all.
+    if (cfg.keyword !== false) {
+      const child = Bun.spawn([process.execPath, join(import.meta.dir, "kwsync-run.ts"), ...process.argv.slice(2)], {
+        detached: true,
+        stdio: ["ignore", "ignore", "ignore"],
+        env: process.env,
+      });
+      child.unref();
+    }
     // on the contained-exception and E3-dedupe paths recordReply already
     // wrote this run's single event; do not double-log it here
     if (!(out.action === "skipped" && (out.reason === "unexpected" || out.reason === "duplicate"))) {

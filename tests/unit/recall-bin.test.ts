@@ -83,6 +83,7 @@ const baseEnv = (
   HOME: stateDir,
   HONCHO_STATE_DIR: stateDir,
   HONCHO_URL: `http://127.0.0.1:${port}/v3`,
+  HONCHO_KEYWORD: "off",
   HONCHO_WORKSPACE: ws,
   HONCHO_PEER: "build",
   // T19c: this file pins the pre-T19c recall contract (seen list, partial
@@ -587,6 +588,7 @@ describe("session start context_start (T16b, ADR-0011 decision 2)", () => {
           HOME: stateDir,
           HONCHO_STATE_DIR: stateDir,
           HONCHO_URL: fake.url,
+          HONCHO_KEYWORD: "off",
           HONCHO_WORKSPACE: ws,
           HONCHO_PEER: "build" };
         const seatFile = join(stateDir, ws, "seats", "build.json");

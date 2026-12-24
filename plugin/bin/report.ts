@@ -9,7 +9,7 @@
 // default <state dir>/report/<workspace>.html, and prints its path plus counts.
 // Run on purpose (or by the daily timer), never from a hook. No model calls.
 
-import { mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { loadConfig } from "../src/env.ts";
@@ -20,6 +20,7 @@ import { readClosed } from "../src/closed.ts";
 import { outcomesFile, readOutcomeLines, type OutcomeRecord } from "../src/outcomes.ts";
 import { readStaleState } from "../src/stale.ts";
 import { renderReport } from "../src/report.ts";
+import { openIndexRO } from "../src/kwindex.ts";
 
 const WS_RE = /^[A-Za-z0-9_-]{1,512}$/;
 
@@ -110,6 +111,57 @@ async function main(): Promise<void> {
     const r = await client.listConclusions({ filters: { observer_id: s }, size: 1 });
     byObserver[s] = r.ok ? r.data.total : null;
   }
+  // K6: the keyword index section - rows and size from the local file, the
+  // window counts from this seat's log lines. Counts only.
+  let keyword: {
+    rows: number;
+    size_mb: number;
+    synced: number;
+    reconciled: number;
+    rebuilds: number;
+    kw_hits: { search: number; pointer: number; recall: number };
+  } | null = null;
+  {
+    const path = join(config.stateDir, config.workspace, "kwindex", `${config.peer}.db`);
+    if (existsSync(path)) {
+      let rows = 0;
+      const h = openIndexRO(config.stateDir, config.workspace, config.peer);
+      if (h !== null) {
+        try {
+          rows = (h.db.query("SELECT count(*) AS n FROM c").get() as { n: number }).n;
+        } catch {
+          rows = 0;
+        }
+        h.close();
+      }
+      let synced = 0;
+      let reconciled = 0;
+      let rebuilds = 0;
+      const hits = { search: 0, pointer: 0, recall: 0 };
+      for (const line of logLines) {
+        const o = line as Record<string, unknown>;
+        if (o.hook === "kwsync") {
+          synced += typeof o.kw_synced === "number" ? o.kw_synced : 0;
+          reconciled += typeof o.kw_reconciled === "number" ? o.kw_reconciled : 0;
+          rebuilds += typeof o.kw_rebuilt === "number" ? 1 : 0;
+          continue;
+        }
+        if (typeof o.kw_hits === "number") {
+          if (o.hook === "mcp") hits.search += o.kw_hits;
+          else if (o.hook === "recall" && o.event === "pointer") hits.pointer += o.kw_hits;
+          else if (o.hook === "recall") hits.recall += o.kw_hits;
+        }
+      }
+      keyword = {
+        rows,
+        size_mb: Math.round((statSync(path).size / 1_000_000) * 10) / 10,
+        synced,
+        reconciled,
+        rebuilds,
+        kw_hits: hits,
+      };
+    }
+  }
   const html = renderReport({
     rig,
     workspace: config.workspace,
@@ -122,6 +174,7 @@ async function main(): Promise<void> {
     closed: closedFile,
     stored: { sessions: sessionsR.ok ? sessionsR.data.total : null, conclusions: conclR.ok ? conclR.data.total : null, byObserver },
     stale: st === null ? null : { pending: st.proposals.length, kept: st.kept?.length ?? 0 },
+    keyword,
   });
   writeTextAtomic(out, html);
   process.stdout.write(

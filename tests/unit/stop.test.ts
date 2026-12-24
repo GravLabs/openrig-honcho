@@ -474,6 +474,7 @@ describe("bin/stop.ts as a child process", () => {
         HONCHO_STATE_DIR: dir,
         HONCHO_ENABLED: "false",
         HONCHO_URL: "http://127.0.0.1:9/v3",
+        HONCHO_KEYWORD: "off",
         HONCHO_WORKSPACE: WS,
         HONCHO_PEER: SELF },
       JSON.stringify({ transcript_path: "/nope.jsonl", last_assistant_message: "x", stop_hook_active: false }),
@@ -500,6 +501,7 @@ describe("bin/stop.ts as a child process", () => {
     HOME: dir,
     HONCHO_STATE_DIR: dir,
     HONCHO_URL: "http://127.0.0.1:9/v3",
+    HONCHO_KEYWORD: "off",
     HONCHO_WORKSPACE: WS,
     HONCHO_PEER: SELF,
   });

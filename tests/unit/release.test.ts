@@ -323,7 +323,7 @@ describe("refusal ordering on a scratch clone (architect 02:05Z rerun + review 0
   ): Promise<{ code: number; out: string; err: string }> => {
     const proc = Bun.spawn([process.execPath, "run", "scripts/release.ts", ver], {
       cwd: clone,
-      env: { ...process.env, HONCHO_URL: url },
+      env: { ...process.env, HONCHO_URL: url }, HONCHO_KEYWORD: "off",
       stdout: "pipe",
       stderr: "pipe" });
     const [code, out, err] = await Promise.all([

@@ -149,6 +149,7 @@ const binEnv = (dir: string, url: string, over: Record<string, string> = {}): Re
   HOME: dir,
   HONCHO_STATE_DIR: dir,
   HONCHO_URL: url,
+  HONCHO_KEYWORD: "off",
   HONCHO_WORKSPACE: WS,
   HONCHO_PEER: SELF,
   HONCHO_API_KEY: "sk-ant-RevT8cBinFake0123456789abcdefGH", // fake-secret

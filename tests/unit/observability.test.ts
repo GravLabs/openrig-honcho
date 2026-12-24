@@ -226,7 +226,8 @@ describe("bins: one structured event per run, never content (O1 + X1)", () => {
       HONCHO_ENABLED: "true",
       HONCHO_URL: fake.url,
       HONCHO_WORKSPACE: WS,
-      HONCHO_PEER: SELF };
+      HONCHO_PEER: SELF,
+      HONCHO_KEYWORD: "off" }; // K2: the detached sync child would add a 4th line
     const up = await runBin("user-prompt.ts", env, JSON.stringify({ prompt: `${ALL_SECRETS} ${MARKER}`, session_id: "s-hyg" }));
     const st = await runBin("stop.ts", env, JSON.stringify({ last_assistant_message: `${SECRETS.assignment} ${SECRETS.hex64} ${MARKER}` }));
     const ss = await runBin("session-start.ts", env, JSON.stringify({ session_id: "s-hyg", source: "startup" }));

@@ -264,6 +264,7 @@ describe("status bin: hooks line + exit code + relative --settings", () => {
     HOME: dir,
     HONCHO_STATE_DIR: dir,
     HONCHO_URL: url,
+    HONCHO_KEYWORD: "off",
     HONCHO_WORKSPACE: scratchName(),
     HONCHO_PEER: "hookcov-test-peer",
     HONCHO_API_KEY: "sk-ant-HookCovBinFake0123456789abcdefG", // fake-secret
@@ -301,6 +302,7 @@ describe("status bin: hooks line + exit code + relative --settings", () => {
         settingsPath,
         JSON.stringify({
           HONCHO_URL: fake.url,
+          HONCHO_KEYWORD: "off",
           HONCHO_WORKSPACE: scratchName(),
           HONCHO_PEER: "hookcov-cx-peer",
           HONCHO_API_KEY: "sk-ant-HookCovCxFake0123456789abcdefHI", // fake-secret

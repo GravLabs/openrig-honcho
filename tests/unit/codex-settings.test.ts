@@ -126,6 +126,7 @@ describe("C5a: Codex settings from one owned file", () => {
       try {
         const file = settingsFile(stateDir, {
           HONCHO_URL: fake.url,
+          HONCHO_KEYWORD: "off",
           HONCHO_WORKSPACE: ws,
           HONCHO_PEER: "build",
           HONCHO_STATE_DIR: stateDir,
@@ -155,6 +156,7 @@ describe("C5a: Codex settings from one owned file", () => {
       try {
         const file = settingsFile(stateDir, {
           HONCHO_URL: fake.url,
+          HONCHO_KEYWORD: "off",
           HONCHO_WORKSPACE: ws,
           HONCHO_PEER: "build",
           HONCHO_STATE_DIR: stateDir,
@@ -283,6 +285,7 @@ describe("C5a: Codex settings from one owned file", () => {
       try {
         const file = settingsFile(stateDir, {
           HONCHO_URL: "http://127.0.0.1:9/v3",
+          HONCHO_KEYWORD: "off",
           HONCHO_WORKSPACE: ws,
           HONCHO_PEER: "build",
           HONCHO_STATE_DIR: stateDir,
@@ -314,6 +317,7 @@ describe("C5a: Codex settings from one owned file", () => {
           HOME: stateDir,
           HONCHO_STATE_DIR: stateDir,
           HONCHO_URL: fake.url,
+          HONCHO_KEYWORD: "off",
           HONCHO_WORKSPACE: ws,
           HONCHO_PEER: "build",
         };
@@ -341,6 +345,7 @@ describe("C5a: Codex settings from one owned file", () => {
       try {
         const file = settingsFile(stateDir, {
           HONCHO_URL: fake.url,
+          HONCHO_KEYWORD: "off",
           HONCHO_WORKSPACE: ws,
           HONCHO_PEER: "build",
           HONCHO_STATE_DIR: stateDir,
@@ -439,6 +444,7 @@ describe("C5a: Codex settings from one owned file", () => {
       const stateDir = makeTempDir("c5a2-o2-");
       const file = settingsFile(stateDir, {
         HONCHO_URL: "http://127.0.0.1:9/v3",
+        HONCHO_KEYWORD: "off",
         HONCHO_WORKSPACE: "w",
         HONCHO_PEER: "build",
         HONCHO_STATE_DIR: stateDir,

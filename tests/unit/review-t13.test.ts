@@ -177,7 +177,7 @@ test("T13b re-run adds a flag: envAdded grows, never drops recorded names (amend
 });
 
 test("T13b rule 3 same value: a pre-existing equal key is left alone and NOT recorded", () => {
-  const d = project({ env: { HONCHO_URL: URL_VAL, HONCHO_WORKSPACE: WS } }); // no proof of ours: first install
+  const d = project({ env: { HONCHO_URL: URL_VAL, HONCHO_KEYWORD: "off", HONCHO_WORKSPACE: WS } }); // no proof of ours: first install
   expect(install(d).exit).toBe(0);
   expect(recordOf(d).envAdded).toEqual([]);
   expect(uninstall(d).exit).toBe(0);
@@ -186,7 +186,7 @@ test("T13b rule 3 same value: a pre-existing equal key is left alone and NOT rec
 });
 
 test("T13b rule 3 first install: a pre-existing key with a different value -> refuse, nothing written", () => {
-  const d = project({ env: { HONCHO_URL: "http://127.0.0.1:1/v3" } }, { mcpServers: { other: { command: "x" } } });
+  const d = project({ env: { HONCHO_URL: "http://127.0.0.1:1/v3", HONCHO_KEYWORD: "off" } }, { mcpServers: { other: { command: "x" } } });
   const before = readFileSync(join(d, ".mcp.json"), "utf8");
   const r = install(d);
   expect(r.exit).toBe(1);
@@ -197,7 +197,7 @@ test("T13b rule 3 first install: a pre-existing key with a different value -> re
 });
 
 test("T13b rule 5 BEFORE rule 3: proven path + no record -> present flag keys are ours, changed and recorded (668f2f0)", () => {
-  const d = project({ env: { HONCHO_URL: "http://127.0.0.1:1/v3", HONCHO_WORKSPACE: WS } });
+  const d = project({ env: { HONCHO_URL: "http://127.0.0.1:1/v3", HONCHO_KEYWORD: "off", HONCHO_WORKSPACE: WS } });
   proveInstall(d); // a hook group names PLUGIN_DIR; no record exists
   expect(install(d).exit).toBe(0); // rule 3 would have refused: rule 5 wins
   expect(envOf(d).HONCHO_URL).toBe(URL_VAL);
@@ -205,7 +205,7 @@ test("T13b rule 5 BEFORE rule 3: proven path + no record -> present flag keys ar
 });
 
 test("T13b rule 5 then uninstall: keys counted as added by the record basis ARE removed", () => {
-  const d = project({ env: { HONCHO_URL: URL_VAL, HONCHO_WORKSPACE: WS } });
+  const d = project({ env: { HONCHO_URL: URL_VAL, HONCHO_KEYWORD: "off", HONCHO_WORKSPACE: WS } });
   proveInstall(d);
   expect(install(d).exit).toBe(0);
   expect(uninstall(d).exit).toBe(0);
@@ -313,7 +313,7 @@ test("T13b enabledAdded=false: an owner's pre-existing rig_memory entry survives
 });
 
 test("T13b no-record uninstall on a proven path still works (rule 5 as v0.1.1 did) and says so", () => {
-  const d = project({ env: { HONCHO_URL: URL_VAL } }, { mcpServers: {} });
+  const d = project({ env: { HONCHO_URL: URL_VAL, HONCHO_KEYWORD: "off" } }, { mcpServers: {} });
   proveInstall(d);
   // no record: v0.1.1 state
   const r = Bun.spawnSync([BUN, join(PLUGIN_REAL, "bin", "install-project.ts"), d, "--uninstall"]);

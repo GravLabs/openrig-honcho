@@ -41,7 +41,7 @@ function mkSeat(fake: FakeHoncho): { home: string; settings: string; env: Record
   const settings = join(dir, "settings.json");
   writeFileSync(
     settings,
-    JSON.stringify({ HONCHO_URL: fake.url, HONCHO_WORKSPACE: scratchName() }), // no HONCHO_PEER: on Codex the peer IS OPENRIG_SESSION_NAME
+    JSON.stringify({ HONCHO_URL: fake.url, HONCHO_KEYWORD: "off", HONCHO_WORKSPACE: scratchName() }), // no HONCHO_PEER: on Codex the peer IS OPENRIG_SESSION_NAME
     { mode: 0o600 },
   );
   return { home, settings, env: codexLikeEnv(home) };

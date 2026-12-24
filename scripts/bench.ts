@@ -19,11 +19,18 @@
 // Scoring and dataset validation are exported pure functions; the math is
 // pinned by tests/unit/bench-score.test.ts with a fake strategy, no server.
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cleanupScratch, scratchWorkspace } from "../tests/support/scratch.ts";
+import { cleanupScratch, scratchWorkspace, HONCHO_URL_DEFAULT } from "../tests/support/scratch.ts";
 import type { HonchoClient } from "../plugin/src/honcho.ts";
 import { currentLedger, derivedId, parseEntry, type LedgerEntry } from "../plugin/src/ledger.ts";
+// K8 (ADR-0028 amendment 1 D): the semantic+keyword strategy runs the REAL
+// plugin code - the same syncStep the hooks spawn and the same searchSnapshot
+// the search tool calls - against the seeded scratch workspace.
+import { syncStep } from "../plugin/src/kwsync.ts";
+import { searchSnapshot } from "../plugin/src/mcp.ts";
+import type { Config } from "../plugin/src/env.ts";
 
 // ---------------------------------------------------------------- types
 
@@ -49,7 +56,7 @@ export type Question = {
   known: string[];
 };
 export type Shown = { id: string; content: string };
-export type StrategyResult = { shown: Shown[]; ms: number };
+export type StrategyResult = { shown: Shown[]; ms: number; /** K8: the fused top-10 dataset ids, for the ADR-0028 metric. */ top10Ids?: string[] };
 /** The one interface later strategies (ADR-0014's digest) plug into. */
 export type Strategy = {
   name: string;
@@ -274,10 +281,16 @@ async function buildIdMap(client: HonchoClient, conclusions: Concl[]): Promise<M
   return map;
 }
 
+/** K8: the keyword-index context the semantic+keyword strategy needs - a
+ * temp stateDir holding the index syncStep built over the seeded scratch
+ * workspace, plus the server coordinates to hand searchSnapshot. */
+export type KwCtx = { stateDir: string; apiKey: string; url: string; workspace: string };
+
 function makeStrategies(
   client: HonchoClient,
   serverToDataset: Map<string, string>,
   byDatasetId: Map<string, Concl>,
+  kw?: KwCtx,
 ): Strategy[] {
   const datasetOf = (items: { id: string; content: string }[]): Shown[] => {
     const out: Shown[] = [];
@@ -328,7 +341,7 @@ function makeStrategies(
     return p;
   };
 
-  return [
+  const strategies: Strategy[] = [
     {
       name: "newest",
       async run(q) {
@@ -376,6 +389,50 @@ function makeStrategies(
       },
     },
   ];
+
+  if (kw !== undefined) {
+    const kwCfg = (peer: string): Config => ({
+      enabled: true,
+      url: kw.url,
+      workspace: kw.workspace,
+      peer,
+      observeOthers: true,
+      ownerPeer: "owner",
+      profileWorkspace: null,
+      recordAutomation: false,
+      apiKey: kw.apiKey,
+      stateDir: kw.stateDir,
+      timeoutMs: 30_000,
+      keyword: true,
+    });
+    strategies.push({
+      // K8 (ADR-0028 amendment 1 D): the REAL fusion path - searchSnapshot
+      // with fuse=true over the question's pairs, against the keyword index
+      // syncStep built over the seeded workspace. Scored with the existing
+      // scoring (answer@k over the fused top K); the fused top-10 feeds the
+      // ADR-0028 metric computed in main.
+      name: "semantic+keyword",
+      async run(q) {
+        const t = performance.now();
+        const merged: { id: string; content: string }[] = [];
+        const seen = new Set<string>();
+        for (const [observer, observed] of q.pairs) {
+          const about = observer === observed ? undefined : observed;
+          const snap = await searchSnapshot(client, kwCfg(observer), q.text, about, 20_000, false, true);
+          for (const m of snap.memories) {
+            const id = String(m.id);
+            if (seen.has(id)) continue;
+            seen.add(id);
+            merged.push({ id, content: String(m.content ?? "") });
+          }
+        }
+        const ms = performance.now() - t;
+        const ordered = notFuture(datasetOf(merged), q.as_of);
+        return { shown: ordered.slice(0, K), ms, top10Ids: ordered.slice(0, 10).map((s) => s.id) };
+      },
+    });
+  }
+  return strategies;
 }
 
 async function seed(
@@ -446,6 +503,7 @@ async function main(): Promise<void> {
   const rig = await scratchWorkspace();
   console.log(`seeding scratch workspace ${rig.name} ...`);
   const t0 = Date.now();
+  let stateDir: string | undefined; // K8: the temp keyword-index stateDir, removed in finally
   try {
     const { creates } = await seed(rig.client, conclusions, join(import.meta.dir, "..", "tests", "bench", "dataset", "messages.json"));
     console.log(`seeded ${creates} conclusions, ~120 messages in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
@@ -474,14 +532,71 @@ async function main(): Promise<void> {
       await Bun.sleep(2000);
     }
 
-    const strategies = makeStrategies(rig.client, serverToDataset, byDatasetId);
+    // K8: build the keyword index over the seeded workspace with the REAL
+    // syncStep - one config per dataset observer, each looped until the
+    // stream is done - into a temp stateDir the strategies then read.
+    let kwCtx: KwCtx | undefined;
+    try {
+      const url = (process.env.HONCHO_URL ?? process.env.HONCHO_TEST_URL ?? HONCHO_URL_DEFAULT).replace(/\/+$/, "");
+      const apiKey = process.env.HONCHO_API_KEY ?? "local";
+      const sd = mkdtempSync(join(tmpdir(), "bench-kw-"));
+      stateDir = sd;
+      kwCtx = { stateDir: sd, apiKey, url, workspace: rig.name };
+      const observers = [...new Set(conclusions.map((c) => c.observer))];
+      for (const ob of observers) {
+        const cfg: Config = {
+          enabled: true,
+          url,
+          workspace: rig.name,
+          peer: ob,
+          observeOthers: true,
+          ownerPeer: "owner",
+          profileWorkspace: null,
+          recordAutomation: false,
+          apiKey,
+          stateDir: sd,
+          timeoutMs: 30_000,
+          keyword: true,
+        };
+        for (let i = 0; i < 40; i++) {
+          const r = await syncStep(rig.client, cfg, { maxPages: 10, wallMs: 10_000 });
+          if (r.skipped === "error") throw new Error(`syncStep error for observer ${ob}`);
+          if (r.done) break;
+          await Bun.sleep(200);
+        }
+      }
+      console.log(`keyword index synced over ${observers.length} observer streams into ${stateDir}`);
+    } catch (e) {
+      console.error(`keyword sync failed: ${e instanceof Error ? e.message : String(e)}`);
+      process.exit(1);
+    }
+
+    const strategies = makeStrategies(rig.client, serverToDataset, byDatasetId, kwCtx);
     const rows: { s: QuestionScore; strategy: string; job: string }[] = [];
+    const kwTop10 = new Map<string, string[]>(); // question id -> fused top-10 dataset ids
     for (const st of strategies) {
       for (const q of questions) {
-        const { shown, ms } = await st.run(q);
+        const { shown, ms, top10Ids } = await st.run(q);
         rows.push({ s: scoreQuestion(q, shown, ms), strategy: st.name, job: q.job });
+        if (top10Ids !== undefined) kwTop10.set(q.id, top10Ids);
       }
       console.log(`strategy ${st.name}: done (${questions.length} questions)`);
+    }
+    // K8 ADR-0028 metric: questions with every expected record inside the
+    // fused top 10, and the count of outdated (must_not) records shown there.
+    let kwAll = 0;
+    let kwOutdated = 0;
+    if (kwCtx !== undefined) {
+      for (const q of questions) {
+        const top10 = new Set(kwTop10.get(q.id) ?? []);
+        if (q.expect.every((e) => top10.has(e))) kwAll++;
+        // ADR-0028 metric: outdated (must_not) records shown in the top 10 - a
+        // count, lower is better (prototype 17, Honcho alone 15).
+        kwOutdated += q.must_not.filter((m) => top10.has(m)).length;
+      }
+      console.log(
+        `semantic+keyword ADR-0028 top-10: ${kwAll}/${questions.length} all-expected in top 10; outdated (must_not) records in top 10: ${kwOutdated}`,
+      );
     }
     const cells = aggregate(rows);
     // overall rows per strategy
@@ -491,7 +606,22 @@ async function main(): Promise<void> {
     }
     console.log(formatReport(cells));
     const outPath = join(import.meta.dir, "..", "bench-report.json");
-    writeFileSync(outPath, JSON.stringify({ ranAt: new Date().toISOString(), k: K, workspace: rig.name, cells }, null, 1) + "\n");
+    writeFileSync(
+      outPath,
+      JSON.stringify(
+        {
+          ranAt: new Date().toISOString(),
+          k: K,
+          workspace: rig.name,
+          cells,
+          ...(kwCtx !== undefined
+            ? { kwAdr: { allExpectedInTop10: kwAll, outdatedInTop10: kwOutdated, total: questions.length } }
+            : {}),
+        },
+        null,
+        1,
+      ) + "\n",
+    );
     console.log(`wrote ${outPath}`);
 
     // sanity check (ADR-0013): semantic must beat newest on decision+history
@@ -503,6 +633,7 @@ async function main(): Promise<void> {
       }
     }
   } finally {
+    if (stateDir !== undefined) rmSync(stateDir, { recursive: true, force: true });
     console.log("cleaning up scratch workspace...");
     const how = await cleanupScratch([rig.name]);
     console.log(`scratch ${rig.name}: ${how}`);

@@ -127,6 +127,7 @@ const seatEnv = (seat: Seat): Record<string, string> => ({
   HONCHO_STATE_DIR: stateDir,
   HONCHO_ENABLED: "1",
   HONCHO_URL: `http://127.0.0.1:${fwdPort}/v3`,
+  HONCHO_KEYWORD: "off",
   HONCHO_WORKSPACE: ws,
   HONCHO_PEER: seat,
   HONCHO_LEADER_PEER: LEADER,

@@ -9,6 +9,7 @@
 import { randomBytes } from "node:crypto";
 import {
   closeSync,
+  existsSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -104,6 +105,40 @@ export async function withLock<T>(
         /* already gone */
       }
     }
+  }
+}
+
+/**
+ * K2 (ADR-0028 amendment 1 C): the NON-blocking acquire for the kwindex
+ * folder - true means this caller holds `<dir>/lock` and must releaseLock
+ * when done. A held lock (or any error) is false at once: the sync step
+ * skips instead of waiting out withLock's 2 s. Never throws.
+ */
+/** K3: true while a writer holds this folder's lock (the fusion path skips
+ * the keyword list then - readers never wait on a writer). */
+export function isLocked(dir: string): boolean {
+  try {
+    return existsSync(`${dir}/${LOCK_NAME}`);
+  } catch {
+    return false;
+  }
+}
+
+export function tryLock(dir: string): boolean {
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 }); // X4
+    return tryAcquire(`${dir}/${LOCK_NAME}`);
+  } catch {
+    return false;
+  }
+}
+
+/** Release a tryLock acquire. Never throws. */
+export function releaseLock(dir: string): void {
+  try {
+    unlinkSync(`${dir}/${LOCK_NAME}`);
+  } catch {
+    // already gone
   }
 }
 

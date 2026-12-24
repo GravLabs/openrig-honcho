@@ -42,6 +42,9 @@ import {
 } from "./ledger.ts";
 import { autoMemoryState, collectStatus } from "./status.ts";
 import { classTag, trustClass, trustTag, type TrustClass } from "./trust.ts";
+import { isLocked } from "./lock.ts";
+import { openIndexRO, query as queryKw } from "./kwindex.ts";
+import { fuseRrfIds } from "./kwfuse.ts";
 import { ownerTurnCheck, readTurn } from "./turn.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -425,6 +428,10 @@ export async function searchSnapshot(
   /** v0.5.8: false on the recall hook's hot path - closed rows come from the
    * local file only, no daemon lookup (search and ask do look up). */
   closedLookup = true,
+  /** K3 (ADR-0028 d3): fuse the local keyword index into the result. The
+   * search tool and the claim pointer pass true; recall's own path keeps
+   * false until K4. Off (or HONCHO_KEYWORD=off) = today's behaviour. */
+  fuse = false,
 ): Promise<{
   memories: SearchMemory[];
   messages: SearchMessage[];
@@ -440,6 +447,8 @@ export async function searchSnapshot(
    * "search incomplete" with nothing missing.
    */
   marksState: "ok" | "failed" | "wall" | "capped" | undefined;
+  /** K3: keyword items in the final result (count only). */
+  kwHits: number;
 }> {
   const mission = normalizeMission(readRigMission(config.stateDir, config.workspace).mission);
   // the server names scope peers scope.<scope> (missions.scopeFor, same as
@@ -461,6 +470,25 @@ export async function searchSnapshot(
   // the ledger pair too - decisions stay findable, marked below as today.
   if (config.leaderPeer !== undefined)
     pairs.push({ observer: config.leaderPeer, observed: LEDGER_PEER });
+  // K3 (ADR-0028 d3 + amendment 1 F): the keyword query runs FIRST - local,
+  // milliseconds, done before the wall even starts, so a slow Honcho answer
+  // still leaves keyword hits inside the wall. Read-only open, no lock; a
+  // missing, corrupt or locked index simply yields no keyword list.
+  const kwList: { id: string; content: string; created_at: string; pairIdx: number }[] = [];
+  if (fuse && config.keyword !== false) {
+    const h = openIndexRO(config.stateDir, config.workspace, config.peer);
+    if (h !== null && !isLocked(h.dir)) {
+      try {
+        pairs.forEach((p, i) => {
+          for (const hit of queryKw(h, `${p.observer}>${p.observed}`, query, 20)) {
+            kwList.push({ id: hit.id, content: hit.content, created_at: hit.created_at, pairIdx: i });
+          }
+        });
+      } finally {
+        h.close();
+      }
+    }
+  }
   // each job writes its own slot the moment it answers, so the snapshot at
   // the wall IS "what finished" (a late answer still lands, but this frame
   // is already on its way out)
@@ -545,9 +573,44 @@ export async function searchSnapshot(
       memories.push({ ...c, trust: onLedger ? ledgerTrust(String(c.content ?? "")) : trustClass("conclusion") });
     }
   });
+  // K3 (ADR-0028 d3): reciprocal-rank fusion (k = 60) of the keyword list
+  // into Honcho's merged list. Dedupe by conclusion id; an id in both lists
+  // scores both. Keyword-only hits keep their indexed content and the trust
+  // class of their pair; ledger marks still apply at render time. Today's
+  // cap, labels and marks are untouched; the keyword list is not a content
+  // call, so total/unfinished stay about Honcho alone.
+  let kwHits = 0;
+  if (kwList.length > 0) {
+    // K3/K4 shared helper (plugin/src/kwfuse.ts): one definition, both
+    // call sites. Keyword-only hits keep their indexed content and the trust
+    // class of their pair; every Honcho item stays.
+    const { order, kwHits: hits } = fuseRrfIds(
+      memories.map((m) => String(m.id)),
+      kwList.map((k) => String(k.id)),
+    );
+    const byId = new Map(memories.map((m) => [String(m.id), m]));
+    const kwById = new Map(kwList.map((k) => [String(k.id), k]));
+    const ordered = order.map((id) => {
+      const honcho = byId.get(id);
+      if (honcho !== undefined) return honcho;
+      const k = kwById.get(id) as { content: string; created_at: string; pairIdx: number };
+      const p = pairs[k.pairIdx];
+      return {
+        id,
+        content: k.content,
+        observer_id: p.observer,
+        observed_id: p.observed,
+        created_at: k.created_at,
+        trust: p.observed === LEDGER_PEER ? ledgerTrust(String(k.content)) : trustClass("conclusion"),
+      } satisfies SearchMemory;
+    });
+    kwHits = hits;
+    memories.length = 0;
+    memories.push(...ordered);
+  }
   const messages = msgs ?? [];
   const unfinished = total - (finishedPairs + (msgs !== undefined ? 1 : 0));
-  return { memories, messages, superseded, total, unfinished, wallHit, marksState };
+  return { memories, messages, superseded, total, unfinished, wallHit, marksState, kwHits };
 }
 
 async function callSearch(deps: McpDeps, args: Record<string, unknown>): Promise<CallOutcome> {
@@ -561,15 +624,18 @@ async function callSearch(deps: McpDeps, args: Record<string, unknown>): Promise
   const query = redact(args.query).text;
   const aboutRaw = typeof args.about === "string" ? args.about.trim() : "";
   const about = aboutRaw === "" ? undefined : redact(aboutRaw).text;
-  const snap = await searchSnapshot(client, config, query, about, SEARCH_WALL_MS);
+  const snap = await searchSnapshot(client, config, query, about, SEARCH_WALL_MS, true, true);
   const { memories, messages, superseded, total, unfinished, wallHit, marksState } = snap;
   const logExtra = {
     n_items: memories.length,
     n_msgs: messages.length,
     ...(unfinished > 0 ? { partial: unfinished } : {}),
+    // K3: keyword items in the final result, count only, only when there are
+    ...(snap.kwHits > 0 ? { kw_hits: snap.kwHits } : {}),
   };
-  if (unfinished === total) {
-    // nothing at all came back: a clean failure, not an empty success
+  if (unfinished === total && memories.length === 0) {
+    // nothing at all came back (keyword-only hits still count as a result):
+    // a clean failure, not an empty success
     return {
       res: textResult(wallHit ? "search timed out: nothing returned" : "search failed: nothing returned", true),
       refused: false,

@@ -58,6 +58,7 @@ const baseEnv = (dir: string, fake: FakeHoncho, over: Record<string, string> = {
   HOME: dir,
   HONCHO_STATE_DIR: dir,
   HONCHO_URL: fake.url,
+  HONCHO_KEYWORD: "off",
   HONCHO_WORKSPACE: WS,
   HONCHO_PEER: SELF,
   HONCHO_LEADER_PEER: SELF, // this seat is its own leader: prompts get reasoning per E5 as usual

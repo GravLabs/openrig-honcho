@@ -39,6 +39,16 @@ export interface ReportInput {
     byObserver: Record<string, number | null>;
   } | null;
   stale: { pending: number; kept: number } | null;
+  /** K6 (ADR-0028 amendment 1 C): the local keyword index section - counts
+   * only, never memory text. null when the seat has no index file. */
+  keyword?: {
+    rows: number;
+    size_mb: number;
+    synced: number;
+    reconciled: number;
+    rebuilds: number;
+    kw_hits: { search: number; pointer: number; recall: number };
+  } | null;
 }
 
 // ------------------------------------------------------------------ usage
@@ -694,6 +704,19 @@ export function renderReport(input: ReportInput): string {
     tile(nodes === null ? "-" : fmtNum(nodes.filter((n) => n.state === "in force").length), "ledger entries in force"),
     tile(input.stale === null ? "-" : fmtNum(input.stale.pending), "stale proposals pending"),
   ].join("")}</div>`);
+  if (input.keyword !== undefined && input.keyword !== null) {
+    const k = input.keyword;
+    parts.push(
+      `<h2>Keyword index (local cache)</h2><div class="tiles">${[
+        tile(fmtNum(k.rows), "indexed rows"),
+        tile(`${k.size_mb} MB`, "index size"),
+        tile(fmtNum(k.synced), `rows synced (${input.days} d)`),
+        tile(fmtNum(k.reconciled), "rows reconciled away"),
+        tile(fmtNum(k.rebuilds), "index rebuilds"),
+        tile(fmtNum(k.kw_hits.search + k.kw_hits.pointer + k.kw_hits.recall), "keyword hits in results"),
+      ].join("")}</div><p class="muted">kw_hits by surface: search ${k.kw_hits.search}, pointer ${k.kw_hits.pointer}, recall ${k.kw_hits.recall}. Counts only, no memory text.</p>`,
+    );
+  }
   if (nodes !== null) {
     parts.push(
       table(

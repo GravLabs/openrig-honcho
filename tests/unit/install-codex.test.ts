@@ -157,7 +157,7 @@ describe("codex install: create, idempotence, uninstall", () => {
     const { dir, env } = mkSeat();
     expect((await run(dir, CODEX_INSTALL, env)).code).toBe(0);
     // change one file so the uninstall has something to back up
-    writeFileSync(SETTINGS(dir), JSON.stringify({ HONCHO_URL: "http://127.0.0.1:1/v3", HONCHO_WORKSPACE: WS }));
+    writeFileSync(SETTINGS(dir), JSON.stringify({ HONCHO_URL: "http://127.0.0.1:1/v3", HONCHO_KEYWORD: "off", HONCHO_WORKSPACE: WS }));
     chmodSync(SETTINGS(dir), 0o600);
     const r = await run(dir, ["--harness", "codex", "--uninstall"], env);
     expect(r.code, r.all).toBe(0);

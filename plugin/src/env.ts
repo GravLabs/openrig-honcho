@@ -92,6 +92,14 @@ export interface Config {
    * HONCHO_SKIP_ROUTINE=off restores today's behaviour byte for byte.
    */
   skipRoutine?: boolean;
+  /**
+   * K2 (ADR-0028 decision 2): the local keyword index switch -
+   * HONCHO_KEYWORD, default on. off disables both sync points (Stop and
+   * SessionStart) and creates no index file. loadConfig always sets it; the
+   * field is optional only so hand-built test Config fixtures keep
+   * compiling (use sites read it as `!== false`, on by default).
+   */
+  keyword?: boolean;
 }
 
 export interface Disabled {
@@ -349,5 +357,7 @@ export function loadConfig(
     novel: readBool(env.HONCHO_RECALL_NOVELTY, true),
     // T21: on by default; HONCHO_SKIP_ROUTINE=off/false/0/no = today.
     skipRoutine: readBool(env.HONCHO_SKIP_ROUTINE, true),
+    // K2: on by default; HONCHO_KEYWORD=off/false/0/no disables the sync.
+    keyword: readBool(env.HONCHO_KEYWORD, true),
   };
 }

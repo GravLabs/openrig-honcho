@@ -199,7 +199,14 @@ export interface HonchoClient {
    * reverse=true orders newest-created first; size is capped at 100.
    */
   listConclusions(opts?: {
-    filters?: { observer_id?: string; observed_id?: string; session_id?: string };
+    filters?: {
+      observer_id?: string;
+      observed_id?: string;
+      session_id?: string;
+      /** K2 (ADR-0028 amendment 1 B): the incremental-listing filter the
+       * measurement proved live - {gte: iso} asks for just the new rows. */
+      created_at?: { gte?: string; lte?: string };
+    };
     size?: number;
     reverse?: boolean;
     /** 1-based offset page (T24: the ledger pair is paged in full; the

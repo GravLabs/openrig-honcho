@@ -487,7 +487,7 @@ describe("install-project: F7 tighten existing folders on runs that skip the rec
 
 describe("install-project: T12c rules (F1-F4 + the container rule)", () => {
   test("F1 uninstall side too: wrong-typed hooks refuses the uninstall with zero writes", async () => {
-    const dir = mkProject({ settings: { hooks: "foreign-string", env: { HONCHO_URL: "http://10.9.9.9/v3" } }, mcp: { mcpServers: {} } });
+    const dir = mkProject({ settings: { hooks: "foreign-string", env: { HONCHO_URL: "http://10.9.9.9/v3", HONCHO_KEYWORD: "off" } }, mcp: { mcpServers: {} } });
     const before = readBytes(SETTINGS(dir));
     const r = await run(dir, ["--uninstall"]);
     expect(r.code, r.all).toBe(1);
@@ -497,7 +497,7 @@ describe("install-project: T12c rules (F1-F4 + the container rule)", () => {
 
   test("F2: uninstall with no install from our path changes NOTHING (owner names and folder survive)", async () => {
     const dir = mkProject({
-      settings: { enabledMcpjsonServers: ["rig_memory"], env: { HONCHO_URL: "http://owners-own-route/v3" } },
+      settings: { enabledMcpjsonServers: ["rig_memory"], env: { HONCHO_URL: "http://owners-own-route/v3", HONCHO_KEYWORD: "off" } },
       mcp: { mcpServers: {} } });
     mkdirSync(join(dir, ".claude", "skills", "rig-memory"), { recursive: true });
     writeFileSync(join(dir, ".claude", "skills", "rig-memory", "SKILL.md"), "owner wrote this\n");
@@ -630,7 +630,7 @@ describe("install-project: T13b install record (ADR-0008 amendment)", () => {
   });
 
   test("a pre-existing key with the SAME value is left, not recorded, and survives uninstall", async () => {
-    const dir = mkProject({ settings: { env: { HONCHO_URL: "http://10.9.9.9/v3" } }, mcp: mcpFixture });
+    const dir = mkProject({ settings: { env: { HONCHO_URL: "http://10.9.9.9/v3", HONCHO_KEYWORD: "off" } }, mcp: mcpFixture });
     const r = await run(dir, INSTALL);
     expect(r.code, r.all).toBe(0);
     expect(readJson(RECORD(dir)).envAdded).toEqual(["HONCHO_WORKSPACE"]); // the owner's key is not ours
@@ -641,7 +641,7 @@ describe("install-project: T13b install record (ADR-0008 amendment)", () => {
   });
 
   test("a pre-existing key with a DIFFERENT value refuses with zero writes, naming the key only", async () => {
-    const dir = mkProject({ settings: { env: { HONCHO_URL: "http://not-ours/v3" } }, mcp: mcpFixture });
+    const dir = mkProject({ settings: { env: { HONCHO_URL: "http://not-ours/v3", HONCHO_KEYWORD: "off" } }, mcp: mcpFixture });
     const before = readBytes(SETTINGS(dir));
     const r = await run(dir, INSTALL);
     expect(r.code, r.all).toBe(1);
@@ -679,7 +679,7 @@ describe("install-project: T13b install record (ADR-0008 amendment)", () => {
 
   test("install over a v0.1.1 install changes our names and writes the record (rule 5 before rule 3)", async () => {
     const dir = mkProject({
-      settings: v011Settings({ HONCHO_URL: "http://old/v3", HONCHO_WORKSPACE: "honcho-bridge-scratch-old" }, ["rig_memory"]),
+      settings: v011Settings({ HONCHO_URL: "http://old/v3", HONCHO_KEYWORD: "off", HONCHO_WORKSPACE: "honcho-bridge-scratch-old" }, ["rig_memory"]),
       mcp: v011Mcp });
     const r = await run(dir, INSTALL); // different values than the v0.1.1 install's
     expect(r.code, r.all).toBe(0); // NOT a rule-3 refusal: no record + our proof
@@ -695,7 +695,7 @@ describe("install-project: T13b install record (ADR-0008 amendment)", () => {
 
   test("T13c: install and dry-run over a v0.1.1 install say so; a fresh install does not", async () => {
     const dir = mkProject({
-      settings: v011Settings({ HONCHO_URL: "http://old/v3", HONCHO_WORKSPACE: "honcho-bridge-scratch-old" }, ["rig_memory"]),
+      settings: v011Settings({ HONCHO_URL: "http://old/v3", HONCHO_KEYWORD: "off", HONCHO_WORKSPACE: "honcho-bridge-scratch-old" }, ["rig_memory"]),
       mcp: v011Mcp });
     const dry = await run(dir, [...INSTALL, "--dry-run"]);
     expect(dry.code, dry.all).toBe(0);
@@ -1415,7 +1415,7 @@ describe("install-project: ADR-0021 d6 auto-memory off in every seat folder", ()
   test("reinstall over the v0.5.11 layout: a record without the new key is normal", async () => {
     const dir = mkProject({
       settings: {
-        env: { HONCHO_URL: "http://10.9.9.9/v3", HONCHO_WORKSPACE: "honcho-bridge-scratch-inst" },
+        env: { HONCHO_URL: "http://10.9.9.9/v3", HONCHO_KEYWORD: "off", HONCHO_WORKSPACE: "honcho-bridge-scratch-inst" },
         enabledMcpjsonServers: ["rig_memory"],
       },
       mcp: { mcpServers: { rig_memory: { command: "bun", args: ["run", `${PLUGIN}/bin/mcp.ts`] } } },

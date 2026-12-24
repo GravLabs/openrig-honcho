@@ -36,6 +36,7 @@ async function runStop(
   const env: Record<string, string> = {
     ...process.env,
     HONCHO_URL: url,
+    HONCHO_KEYWORD: "off",
     HONCHO_WORKSPACE: ws,
     HONCHO_PEER: "seat-a",
     HONCHO_STATE_DIR: stateDir,
