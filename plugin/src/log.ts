@@ -174,6 +174,12 @@ export interface LogEvent {
   /** K3 (ADR-0028 d3): keyword items in the final search/pointer result -
    * a count, never content; present only when > 0. */
   kw_hits?: number;
+  /** A2 (ADR-0029 d3): the pointer's call line offered ask - count only. */
+  offer_ask?: number;
+  /** ADR-0029 (A1): the ask brief's section counts - counts only, never text. */
+  n_in_force?: number;
+  n_ended?: number;
+  n_facts?: number;
   /** K5 (ADR-0028 amendment 1 C): lifecycle counts on the kwsync line -
    * rows the reconcile deleted, rows a dead scope dropped, and 1 when a
    * corrupt index was renamed aside and rebuilt. Counts only. */
@@ -334,6 +340,10 @@ export function logEvent(config: LogTarget, e: LogEvent): void {
     if (e.verify_retry !== undefined) line.verify_retry = e.verify_retry;
     if (e.kw_synced !== undefined) line.kw_synced = e.kw_synced;
     if (e.kw_hits !== undefined) line.kw_hits = e.kw_hits;
+    if (e.offer_ask !== undefined) line.offer_ask = e.offer_ask;
+    if (e.n_in_force !== undefined) line.n_in_force = e.n_in_force;
+    if (e.n_ended !== undefined) line.n_ended = e.n_ended;
+    if (e.n_facts !== undefined) line.n_facts = e.n_facts;
     if (e.kw_reconciled !== undefined) line.kw_reconciled = e.kw_reconciled;
     if (e.kw_dropped_scope !== undefined) line.kw_dropped_scope = e.kw_dropped_scope;
     if (e.kw_rebuilt !== undefined) line.kw_rebuilt = e.kw_rebuilt;

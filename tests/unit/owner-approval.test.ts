@@ -659,7 +659,7 @@ describe("v0.6 C2 (R28 F-B): the ask decision list marks an unstamped decision n
       expect(rem.isError).toBe(false);
       const [ask] = await mcp(env, [{ name: "ask", arguments: { question: "what are the standing rules", mission: "m-c2" } }]);
       expect(ask.isError).toBe(false);
-      expect(ask.text).toContain("Recorded decisions in this mission:");
+      expect(ask.text).toContain("In force:");
       expect(ask.text).toContain("owner not checked");
       expect(ask.text).toContain("Owner standing instruction: apply over ignore");
     } finally {

@@ -121,6 +121,8 @@ const jsonLines = (dir: string): Record<string, unknown>[] => {
 };
 const ALLOWED_LOG_KEYS = new Set([
   "ts", "hook", "peer", "event", "ok", "ms", "session", "n_msgs", "bytes", "error_class",
+  // ADR-0029 (A1): the ask brief's counts ride its event line
+  "n_in_force", "n_ended", "n_facts", "kw_hits",
 ]);
 
 const spawnBin = async (

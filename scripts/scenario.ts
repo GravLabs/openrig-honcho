@@ -670,6 +670,17 @@ async function main(): Promise<void> {
     return i >= 0 ? argv[i + 1] ?? "all" : "all";
   })();
   const n = nIdx >= 0 ? Number.parseInt(argv[nIdx + 1] ?? "5", 10) : scenForDefault === "tools" ? 3 : 5;
+  // A4: --arms and --skill narrow a tools run to the arms/skill under test
+  const armsIdx = argv.indexOf("--arms");
+  const armsFilter =
+    armsIdx >= 0
+      ? (argv[armsIdx + 1] ?? "").split(",").filter((a: string) => a !== "") as ToolArm[]
+      : undefined;
+  const skillIdx = argv.indexOf("--skill");
+  const skillFilter =
+    skillIdx >= 0 && (argv[skillIdx + 1] === "on" || argv[skillIdx + 1] === "off")
+      ? ([argv[skillIdx + 1]] as ("on" | "off")[])
+      : undefined;
   const runsPerArm = dry ? 1 : n;
 
   const scenIdx = argv.indexOf("--scen");
@@ -707,7 +718,7 @@ async function main(): Promise<void> {
   if (dry && scen === "tools") {
     // the ONE authorized dry (row Done-when 2): one arm, skill on, tool-call
     // list. T21b: the arm may follow --dry (`--dry D`); default stays C.
-    const TOOL_ARMS: readonly string[] = ["C", "D", "D0", "E", "F", "F0"];
+    const TOOL_ARMS: readonly string[] = ["C", "D", "D0", "E", "F", "F0", "G", "G0"];
     const next = argv[argv.indexOf("--dry") + 1];
     const dryArm = (TOOL_ARMS.includes(next ?? "") ? next : "C") as ToolArm;
     await oneTool(dryArm, "on", 1);
@@ -716,8 +727,8 @@ async function main(): Promise<void> {
   } else if (scen === "tools") {
     // full T21 run: 6 scenarios x 2 skill arms x N, sequential (shared
     // engine). The ARCHITECT books and runs this - not build (row step 3).
-    for (const skill of ["on", "off"] as const) {
-      for (const arm of ["C", "D", "D0", "E", "F", "F0"] as const) {
+    for (const skill of (skillFilter ?? (["on", "off"] as const)) as ("on" | "off")[]) {
+      for (const arm of (armsFilter ?? (["C", "D", "D0", "E", "F", "F0", "G", "G0"] as const)) as ToolArm[]) {
         for (let r = 1; r <= runsPerArm; r++) await oneTool(arm, skill, r);
       }
     }

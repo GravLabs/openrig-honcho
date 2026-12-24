@@ -44,7 +44,7 @@ reuses what was copied then. So:
 Either way, start by copying the plugin from a release tag:
 
 ```bash
-git clone --depth 1 --branch v0.6.8 https://github.com/GravLabs/openrig-honcho
+git clone --depth 1 --branch v0.6.9 https://github.com/GravLabs/openrig-honcho
 cp -r openrig-honcho/plugin <your-rig>/plugins/openrig-honcho
 ```
 
@@ -275,7 +275,7 @@ on by default.
 | Tool | Use it when |
 |---|---|
 | `search(query, about?)` | Before guessing about past work, decisions or what another seat found. Answers in about a second. `about` is a peer id; it also searches what is known about that peer. |
-| `ask(question, mission?)` | You need reasoning over everything the rig remembers, not a lookup. Takes 30-50 s and times out at 90 s. `mission` keeps it inside one mission. |
+| `ask(question, about?, mission?)` | A why, history or "what did we decide" question. Returns the records, with decisions in force and ended ones (as history) separated, plus facts and messages, each with its id; answer from them. About a tenth of a second. `about` adds what is known about another seat; `mission` keeps it inside one mission. |
 | `remember(fact, reason?, scope?, supersedes?, kind?)` | Leader only: record a decision or an owner approval. `scope` is `rig`, `mission` (the default) or a queue item id. Replies with the entry's id. |
 | `retire(decision_id, reason)` | Leader only: end an entry. It leaves in-force views, and `search` still finds it, marked. |
 | `mission(id)` | The rig moves to another OpenRig mission. Every seat's next message lands in that mission's sessions. |

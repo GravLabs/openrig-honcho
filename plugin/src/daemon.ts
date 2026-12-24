@@ -229,7 +229,9 @@ export function deliveryInWindow(entry: OutboxEntry, nowIso: string): boolean {
   const at = Date.parse(ts);
   const now = Date.parse(nowIso);
   if (!Number.isFinite(at) || !Number.isFinite(now)) return false;
-  return at <= now && now - at <= 10 * 60_000;
+  // A3 (ADR-0029 d4): a delivery stamp up to 2 s after the hook's clock
+  // passes (the measured Codex race, ADR-0026/R46); the lower bound holds.
+  return at <= now + 2000 && now - at <= 10 * 60_000;
 }
 
 /**

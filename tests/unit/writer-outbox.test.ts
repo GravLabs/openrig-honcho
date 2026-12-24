@@ -347,6 +347,14 @@ describe("T22b body-mismatch shape (counts + class only)", () => {
     expect(deliveryInWindow({ ...base, deliveredAt: "yesterday" }, FIXED_TS)).toBe(false);
   });
 
+  test("deliveryInWindow: the 2 s skew - 1.5 s after passes, 3 s after fails; 9 min before passes, 11 min before fails", () => {
+    const base = { destinationSession: SESSION };
+    expect(deliveryInWindow({ ...base, deliveredAt: iso(1500) }, FIXED_TS)).toBe(true);
+    expect(deliveryInWindow({ ...base, deliveredAt: iso(3000) }, FIXED_TS)).toBe(false);
+    expect(deliveryInWindow({ ...base, deliveredAt: iso(-9 * 60_000) }, FIXED_TS)).toBe(true);
+    expect(deliveryInWindow({ ...base, deliveredAt: iso(-11 * 60_000) }, FIXED_TS)).toBe(false);
+  });
+
   test("near-miss records shape only; verify unchanged; no text in the line", async () => {
     const prompt = dm("arch", "T22b near-miss probe text");
     const stored = `wake-wrapper line\n${prompt}`; // the delivery-wrapper hypothesis
@@ -434,7 +442,7 @@ describe("sender-lookup retry (ADR-0026 d3, slice C)", () => {
             senderSession: "arch@ws",
             destinationSession: SESSION,
             body: prompt,
-            tsDispatched: iso(500), // stamped 500 ms AFTER the first lookup
+            tsDispatched: iso(2500), // stamped past the 2 s skew: the first lookup misses
           },
         ],
       },
@@ -671,7 +679,7 @@ describe("sender-lookup retry (ADR-0026 d3, slice C)", () => {
             senderSession: "arch@ws",
             destinationSession: SESSION,
             body: prompt,
-            tsDispatched: iso(500), // lands between the two lookups
+            tsDispatched: iso(2500), // lands between the two lookups, past the 2 s skew
           },
         ],
       },

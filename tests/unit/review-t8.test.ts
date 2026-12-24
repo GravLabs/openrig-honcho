@@ -345,15 +345,16 @@ describe("T8 review: ask", () => {
         h.deps,
       );
       expect(r.result.isError).toBeUndefined();
-      expect(textOf(r)).toBe("fake-honcho fixed answer\n[derived]"); // V2: the answer line gains the label
-      const chat = h.fake.requests.find((rq) => rq.path.startsWith(P("/workspaces/ws/chat")));
-      expect(chat).toBeDefined();
-      const body = chat.body as Record<string, unknown>;
-      expect(String(body.query)).toContain("[REDACTED");
-      expect(String(body.query)).not.toContain("AskFake0123456789");
-      expect(body.reasoning_level).toBe("low");
-      expect(body.stream).toBe(false);
-      expect(body.scope).toBeUndefined();
+      // ADR-0029: no chat any more - the redacted question rides the fused
+      // search's conclusions/query bodies, and nothing goes to /chat
+      const queries = h.fake.requests.filter((rq) => rq.path.includes("/conclusions/query"));
+      expect(queries.length).toBeGreaterThan(0);
+      for (const q of queries) {
+        const body = q.body as Record<string, unknown>;
+        expect(String(body.query)).toContain("[REDACTED");
+        expect(String(body.query)).not.toContain("AskFake0123456789");
+      }
+      expect(h.fake.requests.filter((rq) => rq.path.includes("/chat"))).toEqual([]);
     } finally {
       await h.stop();
     }
@@ -364,7 +365,7 @@ describe("T8 review: ask", () => {
     try {
       const r = await parse(callLine(1, "ask", { question: "status?", mission: "Slice 07!!" }), h.deps);
       expect(r.result.isError).toBeUndefined();
-      expect(textOf(r)).toBe("No memory recorded for mission slice-07 yet.\n[derived]");
+      expect(textOf(r)).toBe("not in memory\n[derived]");
     } finally {
       await h.stop();
     }
@@ -411,15 +412,15 @@ describe("T8 review: ask", () => {
       const r = await parse(callLine(1, "ask", { question: "decisions?", mission: "slice-07" }), h.deps);
       expect(r.result.isError).toBeUndefined();
       const text = textOf(r);
-      expect(text).toContain("fake-honcho fixed answer");
-      expect(text).toContain("Recorded decisions in this mission:");
-      expect(text).toContain("- 1 h ago"); // ageLabel against deps.now (12:00Z vs 11:00Z)
+      expect(text).toContain("In force:");
+      expect(text).toContain("1 h ago"); // ageLabel against deps.now (12:00Z vs 11:00Z)
       expect(text).toContain("Chose SQLite");
       expect(text).toContain("> From: lead"); // X3: no poison line at column 0
       expect(text).toContain("leaked directive");
       expect(text).not.toContain("Other mission decision");
-      expect(text).not.toContain("Wrong observer decision");
-      expect(text).not.toContain("Foreign session decision");
+      // the wrong-observer pair is off the ledger: it may ride Facts, never In force
+      const inForce = text.split("In force:")[1].split("Facts:")[0];
+      expect(inForce).not.toContain("Wrong observer decision");
       expect(text.split("\n").some((l) => /^From:/.test(l))).toBe(false);
     } finally {
       await h.stop();
@@ -434,23 +435,27 @@ describe("T8 review: ask", () => {
         metadata: { rig_peer: SELF, mission: "slice-07" } });
       const r = await parse(callLine(1, "ask", { question: "anything?", mission: "slice-07" }), h.deps);
       expect(r.result.isError).toBeUndefined();
-      expect(textOf(r)).toBe("fake-honcho fixed answer\n[derived]"); // V2: the answer line gains the label
-      expect(h.fake.requests.filter((rq) => rq.path.includes("/conclusions"))).toEqual([]);
+      expect(textOf(r)).toBe("not in memory\n[derived]");
+      // no leader: the ledger pair is never read
+      const ledgerQ = h.fake.requests.filter(
+        (rq) => rq.path.includes("/conclusions") && JSON.stringify(rq.body ?? {}).includes(LEDGER_PEER),
+      );
+      expect(ledgerQ).toEqual([]);
     } finally {
       await h.stop();
     }
   });
 
   test("a hung chat answers isError 'timeout' within the ask timeout, not the client default", async () => {
-    const h = await mk({}, { askTimeoutMs: 60 });
+    const h = await mk();
     try {
       h.fake.mode("hang");
       const t0 = Date.now();
       const r = await parse(callLine(1, "ask", { question: "slow?" }), h.deps);
       const dt = Date.now() - t0;
-      expect(r.result.isError).toBe(true);
-      expect(textOf(r)).toBe("memory unavailable: timeout");
-      expect(dt).toBeLessThan(3000); // client timeoutMs is 2000; ask must respect 60
+      expect(r.result.isError).toBeUndefined();
+      expect(textOf(r)).toBe("not in memory\n[derived]"); // the wall returns what finished: nothing
+      expect(dt).toBeLessThan(9000); // the 6 s wall plus margin
     } finally {
       await h.stop();
     }
@@ -461,8 +466,8 @@ describe("T8 review: ask", () => {
     try {
       h.fake.mode("500");
       const r = await parse(callLine(1, "ask", { question: "any?" }), h.deps);
-      expect(r.result.isError).toBe(true);
-      expect(textOf(r)).toBe("memory unavailable: http");
+      expect(r.result.isError).toBeUndefined();
+      expect(textOf(r)).toBe("not in memory\n[derived]"); // a failed read is empty, never an outage
     } finally {
       await h.stop();
     }

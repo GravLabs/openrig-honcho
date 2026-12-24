@@ -42,6 +42,7 @@ import {
   pointerBlock,
   pointerItems,
   pointerQuery,
+  whyHistorySummary,
   withheldMemory,
 } from "../src/pointer.ts";
 import { bindEventFields, errorClassFrom, logConfigProblem, logEvent, modelFromInput } from "../src/log.ts";
@@ -298,12 +299,15 @@ async function pointerSearchExit(
     // leaves the block byte-identical. The architect's note (17:57Z): the
     // line belongs in the block itself, before emitContext - not in the
     // lessons compose and not as a second emit.
+    // A2 (ADR-0029 d3): a why/history summary offers ask beside the call
+    const offerAsk = whyHistorySummary(row.summary);
     const text = pointerBlock(
       pQuery,
       count,
       items,
       harness,
       snap.marksState !== undefined && snap.marksState !== "ok",
+      offerAsk,
     );
     // V5: the lesson lines ride beside the block (or alone when the block
     // is empty - the DECISION in the header). With no lessons the bytes and
@@ -356,6 +360,8 @@ async function pointerSearchExit(
         qitem: nudgeId,
         // K3: keyword items in the pointer's result, count only, only when > 0
         ...(snap.kwHits > 0 ? { kw_hits: snap.kwHits } : {}),
+        // A2: the ask offer rode the call line, count only
+        ...(offerAsk && text !== "" ? { offer_ask: 1 } : {}),
         ...lessonFields,
         ...(shownList.length > 0 ? { shown: shownList } : {}),
       });

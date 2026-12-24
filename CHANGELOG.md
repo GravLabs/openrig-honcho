@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.6.9 (2026-12-24)
+
+`ask` becomes a grounded evidence brief (ADR-0029).
+
+- **`ask` returns the records, sorted, in about a tenth of a second.** No more Honcho chat (20-90 s).
+  The brief has the decisions and approvals in force, ended ones marked as history with what
+  replaced them, relevant facts (the fused search, `about` supported) and messages, each with its
+  id and date. The seat's own model answers from it. Only the leader's ledger can supply "In force".
+  On the bench: 41 of 45 questions with every expected fact (34 before), one outdated fact shown as
+  current (two before).
+- **Seats find it.** The tool description says when to use it; the claim pointer offers `ask` on
+  why and history rows; in a tool-choice test seats chose it for a why question 3 times out of 3.
+- **Pointer and sender check on Codex.** A delivery stamp that lands up to 2 s after the hook
+  started now counts, so the claim pointer is no longer lost to that race and fewer Codex messages
+  are logged unverified.
+
 ## v0.6.8 (2026-12-24)
 
 A local keyword index beside Honcho's semantic search (ADR-0028).

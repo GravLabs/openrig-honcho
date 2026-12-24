@@ -228,6 +228,26 @@ export function searchCall(query: string, _harness: Harness = "claude"): string 
   return `mcp__rig_memory__search {"query": "${query}"}`;
 }
 
+/** A2 (ADR-0029 d3): the row summary's words that read as a why/history
+ * question - the pointer then offers ask beside the search call. Whole
+ * words, case-insensitive. */
+const WHY_HISTORY_WORDS = [
+  "why",
+  "history",
+  "decided",
+  "decision",
+  "before",
+  "changed",
+  "replaced",
+  "reason",
+  "background",
+  "originally",
+];
+export function whyHistorySummary(summary: string): boolean {
+  const words = new Set(summary.toLowerCase().split(/[^a-z0-9]+/));
+  return WHY_HISTORY_WORDS.some((w) => words.has(w));
+}
+
 export function pointerBlock(
   query: string,
   count: number,
@@ -244,6 +264,9 @@ export function pointerBlock(
    * byte-identical to before.
    */
   marksUncertain?: boolean,
+  /** A2 (ADR-0029 d3): the row summary reads as a why/history question - the
+   * call line offers ask beside the search call, same sanitised query. */
+  offerAsk?: boolean,
 ): string {
   if (count <= 0) return "";
   // O3 item 6: line selection FIRST (on the raw content), then the visible
@@ -259,7 +282,8 @@ export function pointerBlock(
     }
     return "";
   };
-  const head = `memory: ${count} item${count === 1 ? "" : "s"} relate to this queue item - to see them, call ${searchCall(query, harness)}`;
+  const headBase = `memory: ${count} item${count === 1 ? "" : "s"} relate to this queue item - to see them, call ${searchCall(query, harness)}`;
+  const askSuffix = offerAsk === true ? ` - or ask {"question": "${query}"} for the history` : "";
   // A2: the chosen titles carry their classification - ledger decision/
   // approval entries count toward the ended-entries line, off-ledger
   // look-alikes (message, derived or trust-less) never do.
@@ -297,19 +321,20 @@ export function pointerBlock(
   }
   // Build the block EXACTLY as before A2 (one pass, the original cap path):
   // the 400-char cap applies to the block WITHOUT the line.
-  const titles = chosen.map((x) => x.text);
-  let lines = [POINTER_BLOCK_HEADER, head, ...titles];
-  // O4 L2: the 400 cap counts the header too. Titles drop before the
-  // header+head pair (a call without titles still invites a pull).
-  if (lines.join("\n").length >= BLOCK_MAX_CHARS) {
-    lines =
-      titles.length > 1 && [POINTER_BLOCK_HEADER, head, titles[0]].join("\n").length < BLOCK_MAX_CHARS
-        ? [POINTER_BLOCK_HEADER, head, titles[0]]
-        : [POINTER_BLOCK_HEADER, head];
-  }
-  const block = lines.join("\n");
-  const capped =
-    block.length < BLOCK_MAX_CHARS ? block : [POINTER_BLOCK_HEADER, head].join("\n");
+  const build = (head: string): string => {
+    const titles = chosen.map((x) => x.text);
+    let lines = [POINTER_BLOCK_HEADER, head, ...titles];
+    // O4 L2: the 400 cap counts the header too. Titles drop before the
+    // header+head pair (a call without titles still invites a pull).
+    if (lines.join("\n").length >= BLOCK_MAX_CHARS) {
+      lines =
+        titles.length > 1 && [POINTER_BLOCK_HEADER, head, titles[0]].join("\n").length < BLOCK_MAX_CHARS
+          ? [POINTER_BLOCK_HEADER, head, titles[0]]
+          : [POINTER_BLOCK_HEADER, head];
+    }
+    const block = lines.join("\n");
+    const capped =
+      block.length < BLOCK_MAX_CHARS ? block : [POINTER_BLOCK_HEADER, head].join("\n");
   // A2 (ADR-0026 d1, architect ruling 18:06Z): done-when 3 WINS - entries
   // and shown ids are never dropped for the line. When the line is due it is
   // added ON TOP of the capped block (the block may reach 400 plus the
@@ -318,14 +343,19 @@ export function pointerBlock(
   // decision/approval title actually rides the capped block - a title the
   // cap dropped gives no line (done-when 2: identical to plain). The
   // insertion point is after the count line; nothing else changes.
-  if (marksUncertain === true) {
-    const rides = chosen.some((x) => x.ledger && capped.includes(x.text));
-    if (rides) {
-      const parts = capped.split("\n");
-      return [parts[0], parts[1], ENDED_INCL_LINE, ...parts.slice(2)].join("\n");
+    if (marksUncertain === true) {
+      const rides = chosen.some((x) => x.ledger && capped.includes(x.text));
+      if (rides) {
+        const parts = capped.split("\n");
+        return [parts[0], parts[1], ENDED_INCL_LINE, ...parts.slice(2)].join("\n");
+      }
     }
-  }
-  return capped;
+    return capped;
+  };
+  let out = build(headBase + askSuffix);
+  // A2: the 400 cap drops the ask suffix FIRST - the search call always stays
+  if (askSuffix !== "" && out.length >= BLOCK_MAX_CHARS) out = build(headBase);
+  return out;
 }
 
 /**

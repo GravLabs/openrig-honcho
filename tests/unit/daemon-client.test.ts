@@ -108,7 +108,9 @@ describe("matchesOutboxEntry (pure)", () => {
   test("stamp window: exactly -10 min inclusive, older and future never", () => {
     expect(matchesOutboxEntry(entry({ tsDispatched: iso(-10 * 60_000) }), "dev-build@rig-x", "hello there", NOW)).toBe(true);
     expect(matchesOutboxEntry(entry({ tsDispatched: iso(-10 * 60_000 - 1) }), "dev-build@rig-x", "hello there", NOW)).toBe(false);
-    expect(matchesOutboxEntry(entry({ tsDispatched: iso(+1) }), "dev-build@rig-x", "hello there", NOW)).toBe(false);
+    // the 2 s skew (ADR-0029 d4): a stamp up to 2 s after now passes
+    expect(matchesOutboxEntry(entry({ tsDispatched: iso(+1500) }), "dev-build@rig-x", "hello there", NOW)).toBe(true);
+    expect(matchesOutboxEntry(entry({ tsDispatched: iso(+2500) }), "dev-build@rig-x", "hello there", NOW)).toBe(false);
   });
 
   test("both stamp spellings are read; absent or garbage never matches", () => {
@@ -141,9 +143,9 @@ describe("matchesOutboxEntry (pure)", () => {
         "dev-build@rig-x", "hello there", NOW,
       ),
     ).toBe(false);
-    // A future deliveredAt never matches (no clock-skew grace), and garbage
+    // A future deliveredAt past the 2 s skew never matches, and garbage
     // in the anchor fails like a garbage stamp - it never falls back.
-    expect(matchesOutboxEntry(entry({ deliveredAt: iso(+1) }), "dev-build@rig-x", "hello there", NOW)).toBe(false);
+    expect(matchesOutboxEntry(entry({ deliveredAt: iso(+2500) }), "dev-build@rig-x", "hello there", NOW)).toBe(false);
     expect(matchesOutboxEntry(entry({ deliveredAt: "yesterday" }), "dev-build@rig-x", "hello there", NOW)).toBe(false);
   });
 });

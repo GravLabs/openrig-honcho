@@ -30,9 +30,7 @@ one. On Claude Code the tool may need loading first: ToolSearch, then the search
 (`mcp__rig_memory__search`, or `mcp__plugin_openrig-honcho_rig_memory__search` when the plugin
 is loaded as a plugin).
 
-Use **`ask`** only when search and the blocks were not enough and the question needs reasoning
-across many sessions ("why did we move off X, and what broke?"). It is slow (30-50 s), so
-don't use it on every turn.
+Use **`ask`** for why/history questions: the records with in-force and ended decisions separated, about a second.
 
 ## For the lead seat: what to record
 

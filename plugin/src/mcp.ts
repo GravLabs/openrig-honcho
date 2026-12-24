@@ -20,7 +20,7 @@ import { logEvent } from "./log.ts";
 import { missionIdIsSecretShaped, normalizeMission, readRigMission, readSeatState, resolveSession, scopeFor, seatStatePath, setRigMission } from "./missions.ts";
 import { redact } from "./redact.ts";
 import { appendNote } from "./notes.ts";
-import { fetchLedgerPair, fetchMissionDecisions, fetchMissionEnded } from "./reader.ts";
+import { fetchLedgerPair } from "./reader.ts";
 import {
   currentLedger,
   formatEntry,
@@ -55,8 +55,6 @@ export interface McpDeps {
   config: Config | null;
   client: HonchoClient | null;
   now?: () => string;
-  /** ask() chat timeout; default 90000 (ADR-0004 amendment), env override for tests. */
-  askTimeoutMs?: number;
   /** v0.5.9: the folder whose git history marks changed files; absent = no marks (the server bin passes its own folder). */
   cwd?: string;
   /** v0.5.9: git runner for the changed-since marks; tests inject one. */
@@ -89,7 +87,6 @@ async function currentItemFor(cfg: Config): Promise<string | null> {
   return id;
 }
 const DEFAULT_PROTOCOL = "2024-11-05";
-const DEFAULT_ASK_TIMEOUT_MS = 90_000;
 
 /** T16d (ADR-0011 decision 5): the search tool - one 3 s wall over all its
  * calls, top_k 5 per conclusions pair at distance 0.45 (the recall
@@ -140,11 +137,16 @@ function toolList(deps: McpDeps): unknown[] {
     {
       name: "ask",
       description:
-        "Use when search was not enough and the question needs reasoning across many sessions (\"why did we move off X, and what broke?\"). Slow: 30-50 s, times out at 90 s; not on every turn.",
+        "Use for why, history and 'what did we decide' questions; returns the records with in-force and ended decisions separated, about a second.",
       inputSchema: {
         type: "object",
         properties: {
           question: { type: "string" },
+          about: {
+            type: "string",
+            description:
+              "Optional peer id: also search what this seat and the mission scope remember about that peer.",
+          },
           mission: { type: "string", description: "Restrict to one mission's scope." },
         },
         required: ["question"],
@@ -251,112 +253,228 @@ function toolList(deps: McpDeps): unknown[] {
   return tools;
 }
 
-async function callAsk(deps: McpDeps, args: Record<string, unknown>): Promise<ToolResult> {
+// ADR-0029 d1: the brief's own wall. The search wall inside stays
+// SEARCH_WALL_MS, exactly as the search tool's; a wall hit returns what
+// finished.
+const ASK_WALL_MS = 6_000;
+const ASK_MAX_ITEMS = 16;
+const ASK_MAX_CHARS = 6_000;
+// A4c: section slots - Facts always gets at least 6 (the ledger sections and
+// Messages share what is left), Messages at most 2.
+const ASK_FACTS_FLOOR = 6;
+const ASK_MSGS_CAP = 2;
+
+/** ADR-0029 d1: ask returns a grounded evidence brief built locally - no
+ * Honcho chat, no second model; the calling seat's own model answers. Sections
+ * (fused rank inside each): In force (ledger pair only), Ended (history, with
+ * "replaced by <id>" when known), Facts (fused conclusions off the ledger
+ * pair), Messages. Caps about 12 items / 5,000 chars; empty sections omitted;
+ * nothing found is one line. Laundering guard (d2): only ledger-pair entries
+ * can be In force; decision- or approval-looking text from any other pair
+ * stays in Facts with its trust class; header-shaped lines are quoted with
+ * "> " by x3; approvals show as held only through the owner-binding rules. */
+async function callAsk(deps: McpDeps, args: Record<string, unknown>): Promise<CallOutcome> {
   const config = deps.config;
   const client = deps.client;
-  if (config === null || client === null) return textResult("memory unavailable: disabled", true);
+  if (config === null || client === null)
+    return { res: textResult("memory unavailable: disabled", true), refused: false };
   if (typeof args.question !== "string" || args.question.trim() === "") {
-    return textResult("usage: ask {question: string, mission?: string}", true);
+    return { res: textResult("usage: ask {question: string, about?: string, mission?: string}", true), refused: false };
   }
   const query = redact(args.question).text;
-  // scope name via scopeFor (ADR-0002): general stays "general" - that is
-  // where the writer puts general sessions; anything else is mission-<id>.
+  const aboutRaw = typeof args.about === "string" ? args.about.trim() : "";
+  const about = aboutRaw === "" ? undefined : redact(aboutRaw).text;
+  // the mission argument keeps its meaning (ADR-0002 scope): ledger entries
+  // are filtered by it when given.
   const missionId =
     typeof args.mission === "string" && args.mission.trim() !== ""
       ? normalizeMission(args.mission)
       : undefined;
-  const scope = missionId !== undefined ? scopeFor(missionId) : undefined;
-  const r = await client.workspaceChat(
-    { query, ...(scope !== undefined ? { scope } : {}), reasoning_level: "low" },
-    { timeoutMs: deps.askTimeoutMs ?? DEFAULT_ASK_TIMEOUT_MS },
-  );
-  // ADR-0004 amendment: a scoped chat 404s when the mission's scope does not
-  // exist yet - that is "nothing recorded", not an outage. Any other failure
-  // stays the plain unavailable error.
-  let base: string;
-  if (r.ok) {
-    const answer = r.data.content;
-    base = typeof answer === "string" && answer !== "" ? answer : "(no answer)";
-  } else if (r.kind === "http" && r.status === 404 && missionId !== undefined) {
-    base = `No memory recorded for mission ${missionId} yet.`;
-  } else {
-    return textResult(`memory unavailable: ${r.kind}`, true);
-  }
-  // V2 (ADR-0019 d2): the answer is a model product - one label line under
-  // it, set by the code path (ask/dialectic), whatever the text says. The
-  // 404 "no memory yet" text is the same ask surface: labelled too.
-  base = `${base}\n[${trustClass("ask")}]`;
-  // Scoped ask also appends the leader's recorded decisions for this mission
-  // (the same conclusions query the session-start reader runs for E8): fresh
-  // remembers are visible without waiting for the deriver. No leader, no
-  // decisions part; a failed or empty fetch appends nothing (never fails ask).
-  if (missionId !== undefined && config.leaderPeer !== undefined) {
+  const tAsk = Date.now();
+  const snap = await searchSnapshot(client, config, query, about, SEARCH_WALL_MS, true, true);
+  // the ledger pair's entries for In force and Ended (d1): ONE list call; a
+  // failed read simply leaves both sections empty. The 6 s wall (d1) bounds
+  // it: on a wall hit the ledger section is simply absent, what finished
+  // stands.
+  let entries: LedgerEntry[] = [];
+  let closed: ReadonlySet<string> | undefined;
+  if (config.leaderPeer !== undefined) {
     try {
-      // R30 F-1: ONE closed-row computation per ask, shared by the in-force
-      // and ended sections - the same set, so a daemon that fails the first
-      // lookup and answers the second can never list one entry in force AND
-      // ended in one response. deps.closedFor is the test seam (the git and
-      // now precedent): a counter stub proves the sharing.
+      const left = Math.max(0, ASK_WALL_MS - (Date.now() - tAsk));
+      const pair = await Promise.race([
+        fetchLedgerPair(client, config.leaderPeer),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), left)),
+      ]);
+      if (pair === null) throw new Error("ask wall");
+      entries = toEntries(pair.items);
       const rawClosedFor =
         deps.closedFor ?? ((ids: string[]) => closedRows(config.stateDir, config.workspace, ids, config.daemonUrl));
-      let closedOnce: Promise<ReadonlySet<string>> | null = null;
-      const closedFor = (ids: string[]): Promise<ReadonlySet<string>> => (closedOnce ??= rawClosedFor(ids));
-      // T24 F3 moved the cap out of fetchMissionDecisions; ask keeps its
-      // exact newest-10 view.
-      const decisions = (await fetchMissionDecisions(client, config.leaderPeer, missionId, undefined, closedFor)).slice(0, 10);
-      if (decisions.length > 0) {
-        const now = (deps.now ?? (() => new Date().toISOString()))();
-        const lines: string[] = ["Recorded decisions in this mission:"];
-        for (const d of decisions) {
-          // T20c rule 4: this view has no open-item list, so it LABELS:
-          // approvals are marked as approvals and an item-scoped entry names
-          // its item (for qitem-...). Entries with no item scope read
-          // exactly as before.
-          const label = [
-            ageLabel(now, d.at) ?? "undated",
-            d.kind === "approval" ? (d.ownerChecked === false ? "approval, owner not checked" : "approval") : d.kind === "status" ? "status" : d.kind === "decision" && d.ownerUnchecked === true ? "owner not checked" : "",
-            forScopeLabel(d),
-          ]
-            .filter((x) => x !== "")
-            .join(", ");
-          // v0.6.4 S2 (ADR-0024 D7): ask is a surface seats ASK - an in-force
-          // decision whose based_on source ended says so, with the source's
-          // own ended wording ("may be stale: built on d-X (retired)").
-          lines.push(
-            `- ${label}${d.stale !== undefined ? `, ${d.stale}` : ""}${d.kind === "approval" ? trustTag(d.ownerChecked === false ? "uncheckedApproval" : "approval") : d.kind === "status" ? trustTag("status") : trustTag("decision")}`,
-          );
-          lines.push(...x3(d.content).split("\n"));
-        }
-        base = `${base}\n\n${lines.join("\n")}`;
-      }
-      // v0.6.4 S1b (ADR-0024 D5): ask is a surface seats ASK - it shows the
-      // mission's ENDED entries (retired, superseded, used = row closed) with
-      // each one's mark, newest first, capped at 5. History, not in force.
-      const nowE = (deps.now ?? (() => new Date().toISOString()))();
-      const ended = await fetchMissionEnded(client, config.leaderPeer, missionId, closedFor);
-      if (ended.length > 0) {
-        const elines: string[] = ["Ended entries of this mission (kept as history, not in force):"];
-        for (const e of ended.slice(0, 5)) {
-          const elabel = [
-            ageLabel(nowE, e.at) ?? "undated",
-            e.kind === "approval" ? (e.ownerChecked === false ? "approval, owner not checked" : "approval") : e.kind === "status" ? "status" : e.kind === "decision" && e.ownerUnchecked === true ? "owner not checked" : "",
-            forScopeLabel(e),
-          ]
-            .filter((x) => x !== "")
-            .join(", ");
-          elines.push(
-            `- ${elabel}${e.mark}${e.kind === "approval" ? trustTag(e.ownerChecked === false ? "uncheckedApproval" : "approval") : e.kind === "status" ? trustTag("status") : trustTag("decision")}`,
-          );
-          elines.push(...x3(e.content).split("\n"));
-        }
-        base = `${base}\n\n${elines.join("\n")}`;
-      }
+      closed = await rawClosedFor(endsToCheck(entries));
     } catch {
-      // decisions are a bonus section; the chat answer above already stands
+      entries = [];
+      closed = undefined;
     }
   }
-  return textResult(base);
+  const superseded = supersededMap(entries, closed);
+  const now = (deps.now ?? (() => new Date().toISOString()))();
+  const words = (text: string): Set<string> =>
+    new Set(text.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 3));
+  const qWords = words(query);
+  const onLedger = (m: { observer_id?: unknown; observed_id?: unknown }): boolean =>
+    String(m.observer_id) === config.leaderPeer && String(m.observed_id) === LEDGER_PEER;
+  const ledgerHit = new Set(snap.memories.filter(onLedger).map((m) => String(m.id)));
+  const inForce: LedgerEntry[] = [];
+  const ended: LedgerEntry[] = [];
+  for (const e of entries) {
+    if (missionId !== undefined && e.mission !== missionId) continue;
+    const eWords = words(e.fact);
+    // relevant: a ledger search hit, a word shared with the question, or -
+    // when the question names a mission - anything in that mission (the
+    // mission's decisions and history are what a mission question asks for)
+    const relevant =
+      ledgerHit.has(e.id) ||
+      [...eWords].some((w) => qWords.has(w)) ||
+      (missionId !== undefined && e.mission === missionId);
+    const isEnded =
+      e.kind === "retire" ||
+      superseded.has(e.id) ||
+      (closed !== undefined && e.ends !== undefined && closed.has(e.ends));
+    if (isEnded) {
+      if (relevant) ended.push(e);
+    } else if (relevant) {
+      inForce.push(e);
+    }
+  }
+  // fused rank inside In force: ledger search hits first (search order), then
+  // word-matched entries in ledger order.
+  const hitOrder = snap.memories.map((m) => String(m.id));
+  inForce.sort((a, b) => {
+    const ai = hitOrder.indexOf(a.id);
+    const bi = hitOrder.indexOf(b.id);
+    if (ai === -1 && bi === -1) return 0;
+    return (ai === -1 ? 1e9 : ai) - (bi === -1 ? 1e9 : bi);
+  });
+  const facts = snap.memories.filter((m) => !onLedger(m));
+  const lines: string[] = [
+    "Answer from these records only; cite their ids; ENDED entries are history, not current; if they do not answer the question, say not in memory.",
+  ];
+  let chars = lines[0].length;
+  let items = 0;
+  const push = (line: string): boolean => {
+    if (items >= ASK_MAX_ITEMS || chars + line.length + 1 > ASK_MAX_CHARS) return false;
+    lines.push(line);
+    chars += line.length + 1;
+    items++;
+    return true;
+  };
+  const entryText = (e: LedgerEntry): string =>
+    e.kind === "retire"
+      ? `[retire ${e.target ?? e.id}] ${e.fact}`
+      : formatEntry({ ...e, kind: e.kind as "decision" | "approval" | "status" });
+  // D5 marks on ended entries: retired, superseded (with the replacer when
+  // known), or used (its row closed) - each exactly where it belongs.
+  const endedMark = (e: LedgerEntry): string => {
+    if (e.kind === "retire") return " (retired)";
+    if (closed !== undefined && e.ends !== undefined && closed.has(e.ends))
+      return ` (used: ${e.ends} closed)`;
+    const rep = superseded.get(e.id);
+    if (rep !== undefined) return rep === "retired" ? " (retired)" : ` (superseded by ${rep})`;
+    return "";
+  };
+  // the entry's OWN kind decides its class (re-parsing the formatted header
+  // would lose it: formatEntry's header is not what parseEntry accepts)
+  const entryTrust = (e: LedgerEntry): TrustClass =>
+    e.kind === "approval"
+      ? trustClass(e.ownerChecked === false ? "uncheckedApproval" : "approval")
+      : e.kind === "status"
+        ? trustClass("status")
+        : e.kind === "retire"
+          ? trustClass("conclusion")
+          : trustClass("decision");
+  // header-shaped lines are quoted with "> " wherever they land (x3 only
+  // quotes column-0 lines; the entry header shares the line with its body)
+  const quoteLines = (t: string): string =>
+    t
+      .split("\n")
+      .map((l) => (/^(From|To|Sent):/.test(l) ? `> ${l}` : l))
+      .join("\n");
+  const entryLine = (e: LedgerEntry, mark: string): string => {
+    // R28 F-B: an approval without the owner-turn stamp says so in words too
+    const label =
+      (e.kind === "approval" || e.kind === "decision") && ownerChecked(e) === false
+        ? ", owner not checked"
+        : "";
+    const full = redact(entryText(e)).text;
+    const cut = full.indexOf("] ");
+    const head = cut === -1 ? full : full.slice(0, cut + 1);
+    const body = cut === -1 ? "" : full.slice(cut + 2);
+    return `- ${e.id} ${ageLabel(now, e.at) ?? "undated"}${label}${classTag(entryTrust(e))}: ${head}${
+      body === "" ? "" : `\n${quoteLines(body)}`
+    }${mark}`;
+  };
+  let nInForce = 0;
+  let nEnded = 0;
+  let nFacts = 0;
+  let nMsgs = 0;
+  // A4c allocation: Messages at most 2, Facts at least 6, In force + Ended
+  // share whatever is left of the item cap.
+  const msgsWant = Math.min(snap.messages.length, ASK_MSGS_CAP);
+  const factsWant = Math.min(facts.length, ASK_MAX_ITEMS - msgsWant);
+  const ledgerWant = Math.max(0, ASK_MAX_ITEMS - factsWant - msgsWant);
+  let ledgerSlots = ledgerWant;
+  if (inForce.length > 0 && ledgerSlots > 0) {
+    if (push("In force:")) {
+      for (const e of inForce) {
+        if (ledgerSlots <= 0) break;
+        if (push(entryLine(e, ""))) {
+          nInForce++;
+          ledgerSlots--;
+        }
+      }
+    }
+  }
+  if (ended.length > 0 && ledgerSlots > 0) {
+    if (push("Ended (history):")) {
+      for (const e of ended) {
+        if (ledgerSlots <= 0) break;
+        if (push(entryLine(e, endedMark(e)))) {
+          nEnded++;
+          ledgerSlots--;
+        }
+      }
+    }
+  }
+  if (factsWant > 0) {
+    if (push("Facts:")) {
+      for (const m of facts.slice(0, factsWant)) {
+        const line = `- ${m.id} ${ageLabel(now, String(m.created_at ?? "")) ?? "undated"}${classTag(m.trust)}: ${x3(redact(String(m.content ?? "")).text)}`;
+        if (push(line)) nFacts++;
+      }
+    }
+  }
+  if (msgsWant > 0) {
+    if (push("Messages:")) {
+      for (const m of snap.messages.slice(0, msgsWant)) {
+        const line = `- ${m.id} ${ageLabel(now, m.created_at ?? "") ?? "undated"} ${m.peer_id}: ${x3(redact(m.content).text)}`;
+        if (push(line)) nMsgs++;
+      }
+    }
+  }
+  if (nInForce + nEnded + nFacts + nMsgs === 0) {
+    return {
+      res: textResult(`not in memory\n[${trustClass("ask")}]`),
+      refused: false,
+      logExtra: { n_in_force: 0, n_ended: 0, n_facts: 0, n_msgs: 0, kw_hits: snap.kwHits },
+    };
+  }
+  lines.push(`[${trustClass("ask")}]`);
+  return {
+    res: textResult(lines.join("\n")),
+    refused: false,
+    logExtra: { n_in_force: nInForce, n_ended: nEnded, n_facts: nFacts, n_msgs: nMsgs, kw_hits: snap.kwHits },
+  };
 }
+
 
 /** True when every job settled within `ms`; jobs swallow their own errors.
  * The timer is cleared on settle so a green call never keeps the event loop
@@ -1306,7 +1424,7 @@ interface CallOutcome {
    * T16d: per-tool count fields merged into the tool:<name> log event
    * (n_items / n_msgs / partial - the fields the whitelist already has).
    */
-  logExtra?: { n_items?: number; n_msgs?: number; partial?: number };
+  logExtra?: Record<string, number | undefined>;
   /**
    * v0.6.5 fix 2 (architect 16:41Z): the warning lines the tool APPENDED to
    * its own reply text, in order (search: the incomplete line and the marks
@@ -1326,7 +1444,7 @@ async function handleCall(deps: McpDeps, params: unknown): Promise<CallOutcome> 
   const args = (p.arguments ?? {}) as Record<string, unknown>;
   switch (p.name) {
     case "ask":
-      return { res: await callAsk(deps, args), refused: false };
+      return await callAsk(deps, args);
     case "search":
       return await callSearch(deps, args);
     case "remember": {
