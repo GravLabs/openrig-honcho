@@ -55,3 +55,14 @@ standing approval to ship each release once it is confirmed ready.
   so code would be half old and half new.
 - **Skipping the purge check entirely:** leftovers would pile up unseen. The next gate proves the purge instead.
 - **Running server steps in parallel:** they share one server and one deriver, and their scratch counts would mix.
+
+## Amendment 1 (2026-12-24): gate time measured
+
+- **Gate:** 382 s parallel against 450 s sequential on the T1 commit (15% faster). The target was at least 40%.
+- **Why it fell short:** the server steps (contract, chaos, integration, heavy) are the long tail. They stay
+  sequential because they share one server and its deriver.
+- **Counts:** the parallel and sequential runs had the same pass and fail counts on the same commit (R51).
+- **Ruling:** ship d1 as it is. The parallel gate is never slower and keeps the same verdicts.
+- **Real saving:** the time saved comes from d2. `release.ts` no longer waits up to 38 minutes for scratch purges.
+- **Faster server chain (not in scope):** would need a second scratch server, and the Docker stack is a hard
+  limit.

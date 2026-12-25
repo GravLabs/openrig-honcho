@@ -36,6 +36,10 @@ import { execSync } from "node:child_process";
 const GIT_CALL = 'spawnSync("git", ["-c", "core.fsmonitor=false", ...args],';
 /** K2 detached sync: the one allowed spawn( call site shape in the hooks. */
 const KWSYNC_SPAWN = 'spawn([process.execPath, join(import.meta.dir, "kwsync-run.ts"), ...process.argv.slice(2)], {';
+/** T2 (ADR-0030 d3): the rig_memory stdio proxy's one allowed spawn( shape -
+ * the real server as a child - plus its test-only core override. */
+const MCP_PROXY_SPAWN = 'spawn([process.execPath, join(import.meta.dir, "mcp-core.ts"), ...process.argv.slice(2)], {';
+const MCP_TEST_SPAWN = 'spawn([process.execPath, testCore, ...process.argv.slice(2)], {';
 /** R22 F-S1: git options that write files, run programs or move git elsewhere. */
 const GIT_ARG_FORBIDDEN = /["'`](-c|-C|--output(=[^"'`]*)?|-o|--ext-diff|--textconv|--exec-path(=[^"'`]*)?|--git-dir(=[^"'`]*)?|--work-tree(=[^"'`]*)?|--upload-pack(=[^"'`]*)?|core\.[A-Za-z]+=[^"'`]*)["'`]/g;
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
@@ -301,13 +305,22 @@ export function scanRepo(root: string): ScanResult {
     }
     // no dot-exemption here: Bun.spawn / child_process.spawn are real
     // subprocesses; only RegExp's .exec( needs the receiver check. The one
-    // named exception (K2 detached sync, architect 2026-12-24): the two
-    // hooks spawn plugin/bin/kwsync-run.ts with the pinned argv and options
-    // below, byte for byte; any other spawn( still fails.
+    // named exceptions (K2 detached sync + T2 stdio proxy, architect
+    // 2026-12-24): the two hooks spawn plugin/bin/kwsync-run.ts, and
+    // plugin/bin/mcp.ts spawns plugin/bin/mcp-core.ts (plus its test-only
+    // core override), each with the pinned argv and options below, byte for
+    // byte; any other spawn( still fails.
     const isHookSpawn = rel === "plugin/bin/stop.ts" || rel === "plugin/bin/session-start.ts";
+    const isProxySpawn = rel === "plugin/bin/mcp.ts";
     for (const m of text.matchAll(/\bspawn\s*\(/g)) {
       const at = m.index as number;
-      if (!isHookSpawn || !text.slice(at).startsWith(KWSYNC_SPAWN)) {
+      const rest = text.slice(at);
+      const ok = isHookSpawn
+        ? rest.startsWith(KWSYNC_SPAWN)
+        : isProxySpawn
+          ? rest.startsWith(MCP_PROXY_SPAWN) || rest.startsWith(MCP_TEST_SPAWN)
+          : false;
+      if (!ok) {
         fail(rel, lineOf(text, at), "spawn", "spawn( is forbidden (X5)");
       }
     }

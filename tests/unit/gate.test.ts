@@ -1,7 +1,8 @@
 // T8e: tests for the PURE parts of scripts/gate.ts - result aggregation, the
 // bun-summary parse, the leftover filter by creation time, leftoverCheck with
-// an injected lister/clock, the exit code, and the fixed step order. No
-// network, no subprocesses.
+// an injected lister/clock, the exit code, and the fixed step order. T1 adds
+// the parallel-plan pure parts and one subprocess pin for the unit part
+// runner; no network anywhere.
 
 import { describe, expect, test } from "bun:test";
 import { makeTempDir } from "../support/tempdir.ts";
@@ -22,6 +23,14 @@ import {
   readAcceptedDeletes,
   stepEnv,
   treeState,
+  unitParts,
+  sumCounts,
+  staleDeleteCheck,
+  readDeleteHistory,
+  runUnitParts,
+  OFFLINE_STEPS,
+  SERVER_STEPS,
+  STALE_DELETE_MS,
   type StepResult } from "../../scripts/gate.ts";
 
 describe("extractJson", () => {
@@ -68,6 +77,15 @@ describe("parseBunCounts", () => {
   test("pass/fail/skip line parsed", () => {
     expect(parseBunCounts("x\n 12 pass\n 0 fail\n 3 skip\nRan 15 tests")).toEqual({ pass: 12, fail: 0, skip: 3 });
     expect(parseBunCounts(" 776 pass\n 1 fail\n").fail).toBe(1);
+  });
+  test("a test printing 'pass=1 fail=0' does not masquerade as the summary (T1 regression)", () => {
+    // the unanchored /(\d+) fail/ matched the "1" in "pass=1 fail=0" and
+    // verdicted part 5 as fail=1 while bun's own summary said 0 fail
+    const out =
+      "bun test v1.5.0\nGATE unit#1 PASS pass=1 fail=0 skip=0 (exit 0)\n" +
+      "GATE unit#2 PASS pass=1 fail=0 skip=0 (exit 0)\n\ntests/unit/gate.test.ts:\n" +
+      " 492 pass\n 0 fail\n 2494 expect() calls\nRan 492 tests across 18 files. [27.39s]\n";
+    expect(parseBunCounts(out)).toEqual({ pass: 492, fail: 0, skip: 0 });
   });
   test("no summary -> null (crashed run reads as FAIL, not 0 fail)", () => {
     expect(parseBunCounts("SyntaxError: something died")).toBe(null);
@@ -419,5 +437,90 @@ describe("newTmpEntries (T16h: the shared-/tmp leak check on the unit step)", ()
   });
   test("empty before (a fresh /tmp view) still reports every survivor", () => {
     expect(newTmpEntries(new Set<string>(), ["l", "m"])).toEqual(["l", "m"]);
+  });
+});
+
+// T1 (ADR-0030 d1, d2): the parallel plan shape, the unit part split and
+// sum, and the 24 h stale-delete rule.
+describe("T1 parallel plan (ADR-0030 d1)", () => {
+  test("offline and server groups cover the seven command steps exactly once", () => {
+    expect([...OFFLINE_STEPS, ...SERVER_STEPS].sort()).toEqual(STEPS.map((s) => s.name).sort());
+    expect(OFFLINE_STEPS).toEqual(["unit", "scan", "validate"]);
+    expect(SERVER_STEPS).toEqual(["contract", "chaos", "integration", "heavy"]);
+  });
+
+  test("unitParts round-robin: every file in exactly one part, six parts over 108 files", () => {
+    const files = Array.from({ length: 108 }, (_, i) => `tests/unit/f${i}.test.ts`);
+    const parts = unitParts(files);
+    expect(parts.length).toBe(6);
+    const flat = parts.flat();
+    expect(flat.length).toBe(108);
+    expect(new Set(flat).size).toBe(108);
+    expect(parts[0]).toContain(files[0]);
+    expect(parts[1]).toContain(files[1]);
+    expect(parts[5]).toContain(files[5]);
+  });
+
+  test("sumCounts adds pass/fail/skip across parts", () => {
+    expect(
+      sumCounts([
+        { pass: 10, fail: 0, skip: 1 },
+        { pass: 5, fail: 0, skip: 0 },
+        { pass: 0, fail: 0, skip: 0 },
+      ]),
+    ).toEqual({ pass: 15, fail: 0, skip: 1 });
+  });
+
+  test("runUnitParts sums two spawned parts into one verdict (subprocess pin)", async () => {
+    const dir = makeTempDir("gate-parts-");
+    const f1 = join(dir, "a.test.ts");
+    const f2 = join(dir, "b.test.ts");
+    writeFileSync(f1, 'import { test, expect } from "bun:test";\ntest("a", () => expect(1).toBe(1));\n');
+    writeFileSync(f2, 'import { test, expect } from "bun:test";\ntest("b", () => expect(2).toBe(2));\n');
+    try {
+      const { result, total } = await runUnitParts([f1, f2], 2);
+      expect(total).toEqual({ pass: 2, fail: 0, skip: 0 });
+      expect(result.status).toBe("PASS");
+      expect(result.detail).toBe("pass=2 skip=0");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
+describe("T1 stale-delete rule (ADR-0030 d2)", () => {
+  const now = Date.parse("2026-12-25T00:00:00Z");
+  test("recorded deleted >= 24 h ago and still listed -> stale", () => {
+    const history = [{ name: "honcho-bridge-scratch-old", at: "2026-12-23T23:59:59Z" }];
+    expect(staleDeleteCheck(["honcho-bridge-scratch-old"], history, now)).toEqual([
+      "honcho-bridge-scratch-old",
+    ]);
+  });
+  test("recorded less than 24 h ago -> not stale (the next gate still waits)", () => {
+    const history = [{ name: "honcho-bridge-scratch-new", at: "2026-12-24T12:00:00Z" }];
+    expect(staleDeleteCheck(["honcho-bridge-scratch-new"], history, now)).toEqual([]);
+  });
+  test("no record -> not stale (unrecorded scratch is the release's problem)", () => {
+    expect(staleDeleteCheck(["honcho-bridge-scratch-x"], [], now)).toEqual([]);
+  });
+  test("readDeleteHistory: missing file or corrupt line -> empty list (fail-safe)", () => {
+    expect(readDeleteHistory(join(makeTempDir("hist-"), "nope.jsonl"))).toEqual([]);
+  });
+  test("N-R51-1: one corrupt line skips itself, the good lines still check", () => {
+    const dir = makeTempDir("hist-");
+    const f = join(dir, "history.jsonl");
+    writeFileSync(
+      f,
+      `${JSON.stringify({ name: "honcho-bridge-scratch-a", at: "2026-12-24T00:00:00Z" })}\n` +
+        `{not json\n` +
+        `${JSON.stringify({ name: "honcho-bridge-scratch-b", at: "2026-12-24T01:00:00Z" })}\n`,
+    );
+    expect(readDeleteHistory(f)).toEqual([
+      { name: "honcho-bridge-scratch-a", at: "2026-12-24T00:00:00Z" },
+      { name: "honcho-bridge-scratch-b", at: "2026-12-24T01:00:00Z" },
+    ]);
+  });
+  test("STALE_DELETE_MS is 24 h", () => {
+    expect(STALE_DELETE_MS).toBe(24 * 60 * 60 * 1000);
   });
 });

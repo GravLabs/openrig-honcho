@@ -117,6 +117,10 @@ export interface StatusReport {
   /** ADR-0021 d6: set by the callers (bin and the status tool) from
    * autoMemoryState(cwd); never a health signal. */
   auto_memory?: AutoMemoryState;
+  /** ADR-0030 d4: the running rig_memory server version (the proxy names it
+   * in HONCHO_MCP_SERVER_VERSION) next to the installed plugin version; a
+   * mismatch is shown, not a problem - the proxy swaps on the next call. */
+  rig_memory?: { running: string | null; installed: string | null };
   queue: unknown;
   /** O3 item 4 (ADR-0017 decision 4): the outcome collector is on-demand
    * only, so its last run is the outcomes file's mtime and its records are

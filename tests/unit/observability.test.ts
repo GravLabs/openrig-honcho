@@ -393,7 +393,7 @@ describe("status: MCP tool + bin (O3)", () => {
       await call(2, "mission", { id: SECRETS.anthropic }); // F-T8-3: refused, still logged
       const r = JSON.parse((await call(3, "status", {})) as string) as { result: { content: { text: string }[] } };
       const text = r.result.content[0].text;
-      expect(text.split("\n")[0]).toBe("[authoritative]"); // V2: status label line
+      expect(text.split("\n")[0]).toContain("[authoritative] rig_memory: running"); // V2 label + ADR-0030 d4 versions
       const st = JSON.parse(text.slice(text.indexOf("\n") + 1)) as Record<string, any>;
       expect(st.last_error).toBeUndefined();
       expect(st.counters).toBeDefined();

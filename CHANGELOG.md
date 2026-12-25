@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.6.10 (2026-12-24)
+
+Faster releases, and plugin updates without seat restarts (ADR-0030).
+
+- **No more restarts for updates.** `rig_memory` now runs behind a small stdio proxy. After an
+  install, the next call starts the new server version, checks that it answers within 5 s, and only
+  then retires the old one; a new version that fails the check is dropped and the old one keeps
+  serving. A server that crashes answers its open requests with an error and is restarted once. This
+  is the last release that needs an idle restart of each seat (to start the proxy itself).
+- **`status` shows both versions:** "rig_memory: running X, installed Y". A difference is shown,
+  not flagged as a problem.
+- **`ask` keeps its message slots** when decisions and facts fill the brief.
+- **Release tooling (repo only):** the gate runs its offline steps in parallel (about 15% faster),
+  and `release.ts` no longer waits for scratch workspace deletes the gate already recorded; a later
+  gate fails if one is still listed after 24 h.
+
 ## v0.6.9 (2026-12-24)
 
 `ask` becomes a grounded evidence brief (ADR-0029).

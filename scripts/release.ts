@@ -44,7 +44,7 @@
 import { execSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { extractJson, listAllWorkspaces } from "./gate.ts";
+import { extractJson, listAllWorkspaces, readAcceptedDeletes } from "./gate.ts";
 
 const REPO = join(import.meta.dir, "..");
 
@@ -98,23 +98,35 @@ export function sumsBody(entries: ReadonlyArray<[string, string]>): string {
 
 const SCRATCH_PREFIX = "honcho-bridge-scratch";
 
-export type ScratchVerdict = { ok: true } | { ok: false; reason: string; fix: string };
+export type ScratchVerdict =
+  | { ok: true; pending: string[] }
+  | { ok: false; reason: string; fix: string; pending: string[] };
 
 /**
  * T14f (ADR-0006 amendment 2026-10-31), the pure half: the gate proves each
  * scratch DELETE was accepted and leaves the purge to the server's single
- * deriver, so the RELEASE refuses while any honcho-bridge-scratch* is still
- * listed (the server has not caught up; the gate report's pendingDeletes say
- * which). Names the count and the first five ids. Empty list = clear.
+ * deriver. T1 (ADR-0030 d2): a listed scratch no longer blocks the release
+ * when the gate that tested GATED_COMMIT recorded an accepted DELETE for it
+ * (`accepted`, from the gate report's pendingDeletes and the run's
+ * gate-deletes file) - those become `pending`, written into the release
+ * folder as PENDING_PURGE. A listed scratch WITHOUT such a record still
+ * refuses, naming the count and the first five ids. Empty list = clear.
  */
-export function scratchClearCheck(ids: readonly string[]): ScratchVerdict {
-  const no = (reason: string, fix: string): ScratchVerdict => ({ ok: false, reason, fix });
+export function scratchClearCheck(
+  ids: readonly string[],
+  accepted: ReadonlySet<string> = new Set<string>(),
+): ScratchVerdict {
+  const no = (reason: string, fix: string, pending: string[]): ScratchVerdict => ({ ok: false, reason, fix, pending });
   const listed = ids.filter((id) => id.startsWith(SCRATCH_PREFIX));
-  if (listed.length === 0) return { ok: true };
-  const shown = listed.slice(0, 5).join(", ") + (listed.length > 5 ? ", …" : "");
+  const pending = listed.filter((id) => accepted.has(id));
+  if (listed.length === 0) return { ok: true, pending: [] };
+  const unrecorded = listed.filter((id) => !accepted.has(id));
+  if (unrecorded.length === 0) return { ok: true, pending };
+  const shown = unrecorded.slice(0, 5).join(", ") + (unrecorded.length > 5 ? ", …" : "");
   return no(
-    `${listed.length} honcho-bridge-scratch* workspace(s) still listed on the server: ${shown}`,
-    "the server's deriver has not purged the gate's test workspaces yet - wait until workspaces/list no longer shows any scratch workspace (the gate report's pendingDeletes name them), then rerun bun run gate and this script",
+    `${unrecorded.length} honcho-bridge-scratch* workspace(s) still listed with no recorded accepted DELETE: ${shown}`,
+    "the gate that tested this commit did not record an accepted DELETE for these - rerun bun run gate (its leftovers step records the deletes) and retry, or wait until workspaces/list no longer shows them",
+    pending,
   );
 }
 
@@ -126,8 +138,9 @@ export function scratchClearCheck(ids: readonly string[]): ScratchVerdict {
  */
 export async function scratchClearVerdict(
   list: () => Promise<readonly string[]>,
+  accepted: ReadonlySet<string> = new Set<string>(),
 ): Promise<ScratchVerdict> {
-  const no = (reason: string, fix: string): ScratchVerdict => ({ ok: false, reason, fix });
+  const no = (reason: string, fix: string): ScratchVerdict => ({ ok: false, reason, fix, pending: [] });
   let ids: readonly string[];
   try {
     ids = await list();
@@ -137,7 +150,7 @@ export async function scratchClearVerdict(
       "make the Honcho server reachable, then rerun bun run gate and this script",
     );
   }
-  return scratchClearCheck(ids);
+  return scratchClearCheck(ids, accepted);
 }
 
 function refuse(reason: string, fix: string): never {
@@ -327,13 +340,25 @@ async function main(): Promise<void> {
     refuse(`release/v${version}/GATED_COMMIT already exists`, "this script never overwrites the gated-commit record - move the old release dir away explicitly first");
   }
 
-  // ---- T14f (ADR-0006 amendment 2026-10-31): the gate proves deletes
-  // ACCEPTED, not purged - so refuse BEFORE any copy while the server still
-  // lists a scratch workspace (its single deriver has not caught up) or the
-  // list itself fails. Read-only: the gate's own lister, same request;
-  // nothing is written when this refuses.
-  const scratchVerdict = await scratchClearVerdict(async () => (await listAllWorkspaces()).map((w) => w.id));
+  // ---- T14f + T1 (ADR-0030 d2): the gate proves deletes ACCEPTED, not
+  // purged. A listed scratch blocks the release UNLESS the gate that tested
+  // this commit recorded an accepted DELETE for it (the report's
+  // leftovers.pendingDeletes plus the run's gate-deletes file); those become
+  // PENDING_PURGE in the release folder. Read-only: the gate's own lister,
+  // same request; nothing is written when this refuses.
+  const reportObj = report as { leftovers?: { pendingDeletes?: unknown } } | null;
+  const recorded = new Set<string>();
+  const pd = Array.isArray(reportObj?.leftovers?.pendingDeletes)
+    ? (reportObj?.leftovers?.pendingDeletes as unknown[])
+    : [];
+  for (const n of pd) if (typeof n === "string") recorded.add(n);
+  for (const n of readAcceptedDeletes(join(REPO, "gate-deletes.jsonl"))) recorded.add(n);
+  const scratchVerdict = await scratchClearVerdict(
+    async () => (await listAllWorkspaces()).map((w) => w.id),
+    recorded,
+  );
   if (!scratchVerdict.ok) refuse(scratchVerdict.reason, scratchVerdict.fix);
+  const pendingPurge = scratchVerdict.pending;
 
   // ---- build: ONLY plugin/ -> release/v<version>/openrig-honcho/. The
   // architect's README.md / rig-spec.example.yaml in releaseDir are not
@@ -396,10 +421,20 @@ async function main(): Promise<void> {
   }
   writeFileSync(gatedPath, gatedCommitBody(head));
 
+  // ---- T1 (ADR-0030 d2): the accepted deletes whose purge is still pending
+  // ride into the release folder so the README can list them; the NEXT gate's
+  // leftovers step proves they are gone (24 h rule).
+  if (pendingPurge.length > 0) {
+    writeFileSync(join(releaseDir, "PENDING_PURGE"), `${pendingPurge.join("\n")}\n`, { mode: 0o600 });
+  }
+
   console.log(`RELEASE v${version} built (not tagged, not pushed)`);
   console.log(`  copy:      ${relative(REPO, dest)} (${files.length} files, byte-exact vs plugin/ and the git index; no symlinks)`);
   console.log(`  checksums: release/v${version}/SHA256SUMS (verify: cd release/v${version} && sha256sum -c SHA256SUMS)`);
   console.log(`  gated:     release/v${version}/GATED_COMMIT = ${head} (the commit the gate tested)`);
+  if (pendingPurge.length > 0) {
+    console.log(`  purge:     release/v${version}/PENDING_PURGE lists ${pendingPurge.length} accepted delete(s) still pending - the next gate proves they are gone`);
+  }
   console.log("  checks:   rig plugin validate valid=true; version matches; no node_modules; scan PASS");
   console.log(`  tag when the owner approves (local only - no remote, no push): git tag -a v${version} -m "openrig-honcho v${version}"`);
 }

@@ -7,6 +7,7 @@ reference/
 .openrig/
 gate-report.json
 gate-deletes.jsonl
+gate-deletes-history.jsonl
 .serena/
 bench-report.json
 scenario-report.json

@@ -104,6 +104,12 @@ export interface LogEvent {
    */
   notes?: number;
   /**
+   * N-R52-1 (R52 review): the proxy's swap line carries the two versions as
+   * typed fields, never as a string in notes (which is a count).
+   */
+  swap_from?: string;
+  swap_to?: string;
+  /**
    * v0.6.5 B (ADR-0026 d2): 1 on a tool's event line when that call saved a
    * next-turn note - the pair to `notes`, so the two-week check reads "saved"
    * and "arrived" from the same log. Counts only, never text.
@@ -320,6 +326,8 @@ export function logEvent(config: LogTarget, e: LogEvent): void {
     // through the bind; noted rides its own tool line. Counts only.
     const notesCount = e.notes ?? boundFields.notes;
     if (notesCount !== undefined) line.notes = notesCount;
+    if (e.swap_from !== undefined) line.swap_from = e.swap_from;
+    if (e.swap_to !== undefined) line.swap_to = e.swap_to;
     if (e.noted !== undefined) line.noted = e.noted;
     const doneClaim = e.done_claim ?? boundFields.done_claim;
     if (doneClaim !== undefined) line.done_claim = doneClaim;

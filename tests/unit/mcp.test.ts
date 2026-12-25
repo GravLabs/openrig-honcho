@@ -750,7 +750,7 @@ expect(ms).toBeLessThan(9_000); // the 6 s wall plus margin
       await h.init();
       const r = await h.rpc(2, "tools/call", { name: "status", arguments: {} });
       const text = textOf(r);
-      expect(text.split("\n")[0]).toBe("[authoritative]"); // V2: status is OpenRig state
+      expect(text.split("\n")[0]).toContain("[authoritative] rig_memory: running"); // V2 label + ADR-0030 d4 versions
       const st = JSON.parse(text.slice(text.indexOf("\n") + 1)) as Record<string, any>;
       expect(st.config).toEqual({
         host: new URL(fake.url).host,
@@ -788,7 +788,7 @@ expect(ms).toBeLessThan(9_000); // the 6 s wall plus margin
       await h.init();
       const r = await h.rpc(2, "tools/call", { name: "status", arguments: {} });
       const text = textOf(r);
-      expect(text.split("\n")[0]).toBe("[authoritative]"); // V2: status is OpenRig state
+      expect(text.split("\n")[0]).toContain("[authoritative] rig_memory: running"); // V2 label + ADR-0030 d4 versions
       const st = JSON.parse(text.slice(text.indexOf("\n") + 1)) as Record<string, any>;
       expect(st.server).toEqual({ reachable: true, version: "fake-3.6.1" });
       expect(st.healthy).toBe(true);
@@ -1602,6 +1602,37 @@ describe("ADR-0029: ask returns a grounded evidence brief", () => {
       const items = text.split("\n").filter((l) => l.startsWith("- ")).length;
       expect(items).toBeLessThanOrEqual(16);
       expect(text.length).toBeLessThanOrEqual(6000);
+    } finally {
+      const c = await h.close();
+      expect(c.err).toBe("");
+      await fake.stop();
+    }
+  });
+
+  test("N-R50-1: Messages keeps its slots when Facts + the ledger fill the cap", async () => {
+    const fake = await startFakeHoncho();
+    const dir = makeTempDir("mcp-test-");
+    const h = start(baseEnv(dir, fake, { HONCHO_OBSERVE_OTHERS: "true" }));
+    try {
+      await h.init();
+      for (let i = 0; i < 14; i++)
+        seedLedger(fake, `[decision d-${String(i).padStart(8, "0")} · scope mission] rule number ${i} about the gateway`);
+      for (let i = 0; i < 8; i++) seedSeat(fake, `fact number ${i} about the gateway`);
+      const at = new Date().toISOString();
+      const key = `${WS}/${SELF}--brief--1`;
+      const existing = fake.state.messages.get(key) ?? [];
+      existing.push(
+        { id: "m-1", peer_id: SELF, session_id: `${SELF}--brief--1`, content: "gateway rules message one", created_at: at },
+        { id: "m-2", peer_id: SELF, session_id: `${SELF}--brief--1`, content: "gateway rules message two", created_at: at },
+      );
+      fake.state.messages.set(key, existing);
+      const r = await h.rpc(2, "tools/call", { name: "ask", arguments: { question: "gateway rules" } });
+      const text = textOf(r);
+      expect(text).toContain("Messages:");
+      expect(text).toContain("gateway rules message one");
+      expect(text).toContain("gateway rules message two");
+      const items = text.split("\n").filter((l) => l.startsWith("- ")).length;
+      expect(items).toBeLessThanOrEqual(16);
     } finally {
       const c = await h.close();
       expect(c.err).toBe("");

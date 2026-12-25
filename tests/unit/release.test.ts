@@ -216,8 +216,8 @@ describe("unexpectedPluginFiles (T13a 00:59Z amendment: untracked/ignored refuse
 // honcho-bridge-scratch* - or while the list itself cannot answer. Pure half:
 describe("scratchClearCheck (T14f: no scratch may still be listed at release time)", () => {
   test("no scratch listed -> ok, whatever else is on the server", () => {
-    expect(scratchClearCheck([])).toEqual({ ok: true });
-    expect(scratchClearCheck(["openrig", "other-rig", "pilot", "my-profile"])).toEqual({ ok: true });
+    expect(scratchClearCheck([])).toEqual({ ok: true, pending: [] });
+    expect(scratchClearCheck(["openrig", "other-rig", "pilot", "my-profile"])).toEqual({ ok: true, pending: [] });
   });
 
   test("one listed scratch id refuses, naming it", () => {
@@ -250,13 +250,42 @@ describe("scratchClearVerdict (T14f: the seam - a failed list is a refusal, neve
   });
 
   test("a clean list passes straight through", async () => {
-    expect(await scratchClearVerdict(async () => ["openrig"])).toEqual({ ok: true });
+    expect(await scratchClearVerdict(async () => ["openrig"])).toEqual({ ok: true, pending: [] });
   });
 
   test("a listed scratch id from the lister refuses exactly like the pure check", async () => {
     const v = await scratchClearVerdict(async () => ["honcho-bridge-scratch-late"]);
     if (v.ok) throw new Error("expected a refusal");
     expect(v.reason).toContain("honcho-bridge-scratch-late");
+  });
+});
+
+// T1 (ADR-0030 d2): a listed scratch no longer blocks the release when the
+// gate that tested GATED_COMMIT recorded an accepted DELETE for it.
+describe("scratchClearCheck with a recorded accepted set (T1)", () => {
+  test("all listed scratch recorded -> ok with pending naming them", () => {
+    const v = scratchClearCheck(
+      ["openrig", "honcho-bridge-scratch-a", "honcho-bridge-scratch-b"],
+      new Set(["honcho-bridge-scratch-a", "honcho-bridge-scratch-b"]),
+    );
+    expect(v).toEqual({ ok: true, pending: ["honcho-bridge-scratch-a", "honcho-bridge-scratch-b"] });
+  });
+
+  test("mixed: recorded pass as pending, unrecorded still refuses and is named", () => {
+    const v = scratchClearCheck(
+      ["honcho-bridge-scratch-a", "honcho-bridge-scratch-x"],
+      new Set(["honcho-bridge-scratch-a"]),
+    );
+    if (v.ok) throw new Error("expected a refusal");
+    expect(v.reason).toContain("honcho-bridge-scratch-x");
+    expect(v.reason).not.toContain("honcho-bridge-scratch-a");
+    expect(v.pending).toEqual(["honcho-bridge-scratch-a"]);
+  });
+
+  test("empty accepted set behaves like T14f: any listed scratch refuses", () => {
+    const v = scratchClearCheck(["honcho-bridge-scratch-a"], new Set());
+    if (v.ok) throw new Error("expected a refusal");
+    expect(v.reason).toContain("honcho-bridge-scratch-a");
   });
 });
 

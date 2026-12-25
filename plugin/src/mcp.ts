@@ -367,6 +367,14 @@ async function callAsk(deps: McpDeps, args: Record<string, unknown>): Promise<Ca
     items++;
     return true;
   };
+  // N-R50-1: section headers are not items - they never eat the 16-item cap,
+  // so Messages keeps its slots when Facts + the ledger fill the cap
+  const pushHeader = (line: string): boolean => {
+    if (chars + line.length + 1 > ASK_MAX_CHARS) return false;
+    lines.push(line);
+    chars += line.length + 1;
+    return true;
+  };
   const entryText = (e: LedgerEntry): string =>
     e.kind === "retire"
       ? `[retire ${e.target ?? e.id}] ${e.fact}`
@@ -423,7 +431,7 @@ async function callAsk(deps: McpDeps, args: Record<string, unknown>): Promise<Ca
   const ledgerWant = Math.max(0, ASK_MAX_ITEMS - factsWant - msgsWant);
   let ledgerSlots = ledgerWant;
   if (inForce.length > 0 && ledgerSlots > 0) {
-    if (push("In force:")) {
+    if (pushHeader("In force:")) {
       for (const e of inForce) {
         if (ledgerSlots <= 0) break;
         if (push(entryLine(e, ""))) {
@@ -434,7 +442,7 @@ async function callAsk(deps: McpDeps, args: Record<string, unknown>): Promise<Ca
     }
   }
   if (ended.length > 0 && ledgerSlots > 0) {
-    if (push("Ended (history):")) {
+    if (pushHeader("Ended (history):")) {
       for (const e of ended) {
         if (ledgerSlots <= 0) break;
         if (push(entryLine(e, endedMark(e)))) {
@@ -445,7 +453,7 @@ async function callAsk(deps: McpDeps, args: Record<string, unknown>): Promise<Ca
     }
   }
   if (factsWant > 0) {
-    if (push("Facts:")) {
+    if (pushHeader("Facts:")) {
       for (const m of facts.slice(0, factsWant)) {
         const line = `- ${m.id} ${ageLabel(now, String(m.created_at ?? "")) ?? "undated"}${classTag(m.trust)}: ${x3(redact(String(m.content ?? "")).text)}`;
         if (push(line)) nFacts++;
@@ -453,7 +461,7 @@ async function callAsk(deps: McpDeps, args: Record<string, unknown>): Promise<Ca
     }
   }
   if (msgsWant > 0) {
-    if (push("Messages:")) {
+    if (pushHeader("Messages:")) {
       for (const m of snap.messages.slice(0, msgsWant)) {
         const line = `- ${m.id} ${ageLabel(now, m.created_at ?? "") ?? "undated"} ${m.peer_id}: ${x3(redact(m.content).text)}`;
         if (push(line)) nMsgs++;
@@ -1403,12 +1411,16 @@ async function callStatus(deps: McpDeps): Promise<ToolResult> {
   const report = await collectStatus(config, client);
   // ADR-0021 d6: the same auto-memory line the bin prints; never a health signal.
   report.auto_memory = autoMemoryState(process.cwd(), process.env.HOME ?? "");
-  const stale = staleServerProblem(LOADED_VERSION, installedVersion(PLUGIN_DIR));
-  if (stale !== null) {
-    report.problems.push(stale);
-    report.healthy = false;
-  }
-  return textResult(`[${trustClass("state")}]\n${JSON.stringify(report, null, 2)}`);
+  // ADR-0030 d4: the running server version next to the installed one. The
+  // proxy names its child's version in HONCHO_MCP_SERVER_VERSION; a mismatch
+  // is SHOWN, not a problem - the proxy swaps the child on the next call.
+  const runningRaw = (process.env.HONCHO_MCP_SERVER_VERSION ?? "").trim();
+  const running = runningRaw !== "" ? runningRaw : LOADED_VERSION;
+  const installed = installedVersion(PLUGIN_DIR);
+  report.rig_memory = { running, installed };
+  const label =
+    `[${trustClass("state")}] rig_memory: running ${running ?? "?"}, installed ${installed ?? "?"}`;
+  return textResult(`${label}\n${JSON.stringify(report, null, 2)}`);
 }
 
 interface CallOutcome {

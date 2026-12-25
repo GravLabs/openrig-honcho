@@ -10,12 +10,15 @@
 // attestation covers only what the steps actually ran.
 //
 // No step may print a secret: counts, file:line:kind and our own summary
-// lines only. Steps never run in parallel - integration (light) and heavy
-// are sequential by construction.
+// lines only. T1 (ADR-0030 d1): the OFFLINE steps (unit split into six
+// parallel parts, scan, validate) run CONCURRENTLY with the SERVER steps
+// (contract, chaos, integration, heavy, sequential among themselves - they
+// share the one server and the deriver). --serial runs today's order exactly.
 
 import { execSync } from "node:child_process";
-import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { redact } from "../plugin/src/redact.ts";
 
 const REPO = join(import.meta.dir, "..");
@@ -95,11 +98,14 @@ export function integrityVerdict(
 }
 
 /** Parse `N pass / N fail / N skip` out of bun test output; null when the
- * run produced no recognizable summary (crash -> caller FAILs the step). */
+ * run produced no recognizable summary (crash -> caller FAILs the step).
+ * Anchored to bun's own summary lines (a line that is only " N pass"): an
+ * unanchored /(\d+) fail/ also matches a test's printed "pass=1 fail=0"
+ * line as "1 fail", which mis-verdicts a part whose tests print GATE lines. */
 export function parseBunCounts(out: string): { pass: number; fail: number; skip: number } | null {
-  const p = /(\d+) pass/.exec(out);
-  const f = /(\d+) fail/.exec(out);
-  const s = /(\d+) skip/.exec(out);
+  const p = /^\s*(\d+) pass\s*$/m.exec(out);
+  const f = /^\s*(\d+) fail\s*$/m.exec(out);
+  const s = /^\s*(\d+) skip\s*$/m.exec(out);
   if (p === null || f === null) return null;
   return { pass: Number(p[1]), fail: Number(f[1]), skip: s === null ? 0 : Number(s[1]) };
 }
@@ -253,6 +259,72 @@ export interface StepSpec {
   capture?: string;
 }
 
+/** T1 (ADR-0030 d1): which steps are offline (run beside the server steps)
+ * and which are server steps (sequential among themselves). */
+export const OFFLINE_STEPS = ["unit", "scan", "validate"] as const;
+export const SERVER_STEPS = ["contract", "chaos", "integration", "heavy"] as const;
+
+/** T1: round-robin the test files into `parts` groups (the split the
+ * architect runs by hand); every file lands in exactly one group. */
+export function unitParts(files: readonly string[], parts = 6): string[][] {
+  const out: string[][] = Array.from({ length: parts }, () => []);
+  files.forEach((f, i) => out[i % parts].push(f));
+  return out.filter((p) => p.length > 0);
+}
+
+/** T1: the unit verdict sums the parts; pass/fail/skip add. */
+export function sumCounts(
+  parts: readonly { pass: number; fail: number; skip: number }[],
+): { pass: number; fail: number; skip: number } {
+  return parts.reduce(
+    (a, p) => ({ pass: a.pass + p.pass, fail: a.fail + p.fail, skip: a.skip + p.skip }),
+    { pass: 0, fail: 0, skip: 0 },
+  );
+}
+
+/** T1 (ADR-0030 d2): a scratch recorded as deleted by an EARLIER gate at
+ * least 24 h ago and still listed fails the next gate's leftovers step -
+ * the purge proof moves to the next gate. Pure over the history file. */
+export const STALE_DELETE_MS = 24 * 60 * 60 * 1000;
+
+export function staleDeleteCheck(
+  stillListed: readonly string[],
+  history: ReadonlyArray<{ name: string; at: string }>,
+  nowMs: number,
+): string[] {
+  const first = new Map<string, number>();
+  for (const h of history) {
+    const t = Date.parse(h.at);
+    if (Number.isNaN(t)) continue;
+    first.set(h.name, Math.min(first.get(h.name) ?? Infinity, t));
+  }
+  return stillListed.filter((n) => {
+    const t = first.get(n);
+    return t !== undefined && nowMs - t >= STALE_DELETE_MS;
+  });
+}
+
+/** The cross-run accepted-deletes history (same one-JSON-line-per-delete
+ * shape as the per-run file, kept across runs). Any read or parse failure
+ * yields the EMPTY list - fail-safe, same rule as readAcceptedDeletes. */
+export function readDeleteHistory(path: string): Array<{ name: string; at: string }> {
+  try {
+    const out: Array<{ name: string; at: string }> = [];
+    for (const line of readFileSync(path, "utf8").split("\n")) {
+      if (line.trim() === "") continue;
+      try {
+        const o = JSON.parse(line) as { name?: unknown; at?: unknown };
+        if (typeof o.name === "string" && typeof o.at === "string") out.push({ name: o.name, at: o.at });
+      } catch {
+        // N-R51-1: one corrupt line skips itself; the rest still check
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 export const STEPS: readonly StepSpec[] = [
   { name: "unit", argv: ["bun", "test", "tests/unit", "tests/property"], kind: "test" },
   { name: "contract", argv: ["bun", "test", "tests/contract"], kind: "test", noSkip: true },
@@ -360,6 +432,98 @@ export async function runSpec(spec: StepSpec): Promise<StepResult> {
   return { step: spec.name, status: "PASS", ms, detail: "valid true" };
 }
 
+/** T1: run the unit step as parallel round-robin parts over `files`, sum
+ * their counts into one verdict, and print the per-part lines. Same verdict
+ * rules as runSpec (fail > 0 fails; a crashed part with 0 fail fails; the
+ * envelope-contract skip may only be allowed by OPENRIG_CONTRACT_SKIP=1). */
+export async function runUnitParts(
+  files: readonly string[],
+  parts = 6,
+): Promise<{ result: StepResult; total: { pass: number; fail: number; skip: number } }> {
+  const t0 = Date.now();
+  const groups = unitParts(files, parts);
+  const ran = await Promise.all(
+    groups.map(async (fs, i) => {
+      const spec: StepSpec = { name: `unit#${i + 1}`, argv: ["bun", "test", ...fs], kind: "test" };
+      const argv = spec.argv.map((a) => (a === "bun" ? process.execPath : a));
+      let p: ReturnType<typeof Bun.spawn>;
+      try {
+        p = Bun.spawn(argv, {
+          cwd: REPO,
+          env: stepEnv(spec, process.env as Record<string, string | undefined>),
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+      } catch (e) {
+        const code = (e as { code?: string })?.code ?? (e instanceof Error ? e.name : "unknown");
+        return { spec, out: `spawn: ${code}`, code: 1 };
+      }
+      const [out, err] = await Promise.all([
+        new Response(p.stdout as ReadableStream).text(),
+        new Response(p.stderr as ReadableStream).text(),
+      ]);
+      const code = await p.exited;
+      return { spec, out: `${out}\n${err}`, code };
+    }),
+  );
+  const counts = ran.map((r) => parseBunCounts(r.out));
+  const total = sumCounts(
+    counts.map((c) => c ?? { pass: 0, fail: 0, skip: 0 }),
+  );
+  ran.forEach((r, i) => {
+    const c = counts[i];
+    const status = c === null || c.fail > 0 || (r.code !== 0 && c.fail === 0) ? "FAIL" : "PASS";
+    console.log(
+      `GATE ${r.spec.name} ${status} ${c === null ? `no bun summary (exit ${r.code})` : `pass=${c.pass} fail=${c.fail} skip=${c.skip} (exit ${r.code})`}`,
+    );
+  });
+  const combined = ran.map((r) => r.out).join("\n");
+  // a fail points at the PART that failed, not at the tail of the combined
+  // output (the last part's lines would otherwise hide the culprit)
+  const badPart = ran.find((r, i) => counts[i] === null || counts[i]!.fail > 0 || (r.code !== 0 && counts[i]!.fail === 0));
+  const badOut = badPart === undefined ? combined : badPart.out;
+  // dump the failing part's raw output so the report can name the culprit
+  // (the part's own summary lines do not always carry the fail line)
+  if (badPart !== undefined) {
+    try {
+      writeFileSync(
+        join(tmpdir(), `gateunit-part-${badPart.spec.name.replace("#", "")}.log`),
+        badOut,
+        { mode: 0o600 },
+      );
+    } catch {}
+  }
+  // the (fail) lines sit earlier in the part output than the last 40 lines:
+  // capture them beside the tail so the report names the culprit
+  const failLines = badOut
+    .split("\n")
+    .filter((l) => l.includes("(fail)") || l.includes("error:"))
+    .slice(0, 10);
+  const fail = (detail: string): StepResult => ({
+    step: "unit",
+    status: "FAIL",
+    ms: Date.now() - t0,
+    detail,
+    failTail: [...failLines, ...failTail(badOut, 10)],
+  });
+  const ec = envelopeContractSkip(combined, process.env.OPENRIG_CONTRACT_SKIP);
+  if (ec !== null) return { result: fail(ec), total };
+  const crashed = ran.filter((r, i) => counts[i] === null || (r.code !== 0 && counts[i]!.fail === 0));
+  if (crashed.length > 0)
+    return { result: fail(`${crashed.length} part(s) produced no bun summary or crashed`), total };
+  if (total.fail > 0) return { result: fail(`${total.fail} fail / ${total.pass} pass`), total };
+  return {
+    result: {
+      step: "unit",
+      status: "PASS",
+      ms: Date.now() - t0,
+      detail: `pass=${total.pass} skip=${total.skip}`,
+      summaryLine: `pass=${total.pass} skip=${total.skip}`,
+    },
+    total,
+  };
+}
+
 const BASE = (process.env.HONCHO_URL ?? process.env.HONCHO_TEST_URL ?? "http://localhost:8000/v3").replace(/\/+$/, "");
 
 /** All pages of workspaces/list (size<=100 per the ruled cap); throws on any
@@ -452,35 +616,94 @@ async function main(): Promise<void> {
   const headAtStart = readHead();
   const treeAtStart = readTree();
   const results: StepResult[] = [];
+  const serial = process.argv.includes("--serial");
 
-  for (const spec of STEPS) {
+  const safeRun = async (spec: StepSpec): Promise<StepResult> => {
     // T8e-fix belt: even an unexpected per-step error must not swallow the
     // remaining steps or gate-report.json (the gate stops at nothing).
-    // T16h: the unit step doubles as the temp-dir leak gate on shared /tmp.
-    const tmpBefore = spec.name === "unit" ? tmpSnapshot() : null;
-    let r: StepResult;
     try {
-      r = await runSpec(spec);
+      return await runSpec(spec);
     } catch (e) {
       const code = (e as { code?: string })?.code ?? (e instanceof Error ? e.name : "unknown");
-      r = { step: spec.name, status: "FAIL", ms: 0, detail: `spawn: ${code}` };
+      return { step: spec.name, status: "FAIL", ms: 0, detail: `spawn: ${code}` };
     }
+  };
+
+  if (serial) {
+    for (const spec of STEPS) {
+      // T16h: the unit step doubles as the temp-dir leak gate on shared /tmp.
+      const tmpBefore = spec.name === "unit" ? tmpSnapshot() : null;
+      let r = await safeRun(spec);
+      if (tmpBefore !== null) {
+        // only our own entries (makeTempDir names them ohr-*): /tmp is shared,
+        // and another rig's files must never fail this gate (architect 20:45Z)
+        const news = newTmpEntries(tmpBefore, tmpSnapshot() ?? new Set<string>()).filter((n) =>
+          n.startsWith(TEMP_PREFIX),
+        );
+        if (news.length > 20) {
+          r = {
+            ...r,
+            status: "FAIL",
+            detail: `${r.detail}; tmp: ${news.length} new /tmp entries left after the unit run (limit 20, ohr-* only)`,
+          };
+        }
+      }
+      results.push(r);
+      console.log(`GATE ${r.step} ${r.status} ${r.detail}`);
+    }
+  } else {
+    // T1 (ADR-0030 d1): offline steps (unit parts, scan, validate) run
+    // CONCURRENTLY with the server steps (sequential among themselves).
+    const unitFiles = [
+      ...readdirSync(join(REPO, "tests/unit"))
+        .filter((f) => f.endsWith(".test.ts"))
+        .map((f) => `tests/unit/${f}`),
+      ...readdirSync(join(REPO, "tests/property"))
+        .filter((f) => f.endsWith(".test.ts"))
+        .map((f) => `tests/property/${f}`),
+    ].sort();
+    const tmpBefore = tmpSnapshot();
+    const offline = (async () => {
+      const [unit, scan, validate] = await Promise.all([
+        runUnitParts(unitFiles).then((x) => x.result).catch((e) => ({
+          step: "unit",
+          status: "FAIL" as const,
+          ms: 0,
+          detail: `spawn: ${e instanceof Error ? e.name : String(e)}`,
+        })),
+        safeRun(STEPS.find((s) => s.name === "scan")!),
+        safeRun(STEPS.find((s) => s.name === "validate")!),
+      ]);
+      return { unit, scan, validate };
+    })();
+    const server = (async () => {
+      const out: StepResult[] = [];
+      for (const name of SERVER_STEPS) {
+        const r = await safeRun(STEPS.find((s) => s.name === name)!);
+        out.push(r);
+        console.log(`GATE ${r.step} ${r.status} ${r.detail}`);
+      }
+      return out;
+    })();
+    const [off, srv] = await Promise.all([offline, server]);
     if (tmpBefore !== null) {
-      // only our own entries (makeTempDir names them ohr-*): /tmp is shared,
-      // and another rig's files must never fail this gate (architect 20:45Z)
       const news = newTmpEntries(tmpBefore, tmpSnapshot() ?? new Set<string>()).filter((n) =>
         n.startsWith(TEMP_PREFIX),
       );
       if (news.length > 20) {
-        r = {
-          ...r,
+        off.unit = {
+          ...off.unit,
           status: "FAIL",
-          detail: `${r.detail}; tmp: ${news.length} new /tmp entries left after the unit run (limit 20, ohr-* only)`,
+          detail: `${off.unit.detail}; tmp: ${news.length} new /tmp entries left after the unit run (limit 20, ohr-* only)`,
         };
       }
     }
-    results.push(r);
-    console.log(`GATE ${r.step} ${r.status} ${r.detail}`);
+    console.log(`GATE unit ${off.unit.status} ${off.unit.detail}`);
+    console.log(`GATE scan ${off.scan.status} ${off.scan.detail}`);
+    console.log(`GATE validate ${off.validate.status} ${off.validate.detail}`);
+    const byName = new Map<string, StepResult>();
+    for (const r of [off.unit, off.scan, off.validate, ...srv]) byName.set(r.step, r);
+    for (const spec of STEPS) results.push(byName.get(spec.name)!);
   }
 
   // step 8: leftovers. T14f (ADR-0006 amendment 2026-10-31): the 15-minute
@@ -491,6 +714,8 @@ async function main(): Promise<void> {
   // scratch is still listed. A still-listed name WITHOUT an accepted DELETE,
   // or a failing list, still FAILs. Never delete anything.
   const loT0 = Date.now();
+  const historyFile = join(REPO, "gate-deletes-history.jsonl");
+  const history = readDeleteHistory(historyFile);
   const lo = await leftoverCheck(listAllWorkspaces, startedMs, {
     deadlineMs: 120_000,
     pollMs: 15_000,
@@ -498,12 +723,25 @@ async function main(): Promise<void> {
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     accepted: readAcceptedDeletes(deletesFile),
   });
+  // T1 (ADR-0030 d2): a scratch recorded as deleted by an EARLIER gate at
+  // least 24 h ago and still listed fails this gate - the purge proof moves
+  // to the next gate.
+  const stale = staleDeleteCheck(lo.preExisting, history, Date.now());
+  if (stale.length > 0) {
+    lo.status = "FAIL";
+    lo.note = `${lo.note}; still listed after 24 h with an earlier gate's accepted DELETE: ${stale.join(", ")}`;
+  }
+  // record THIS run's accepted deletes into the cross-run history
+  {
+    const lines = readFileSync(deletesFile, "utf8");
+    if (lines.trim() !== "") appendFileSync(historyFile, lines, { mode: 0o600 });
+  }
   const loDetail =
     lo.status === "PASS"
       ? lo.pendingDeletes.length === 0
         ? "no from-this-run scratch left"
         : `${lo.pendingDeletes.length} accepted deletes pending purge: ${lo.pendingDeletes.join(", ")}`
-      : `still listed: ${JSON.stringify(lo.stillListed)}`;
+      : `still listed: ${JSON.stringify(lo.stillListed)}${stale.length > 0 ? `; stale (earlier gate's accepted DELETE >= 24 h ago): ${stale.join(", ")}` : ""}`;
   results.push({
     step: "leftovers",
     status: lo.status,

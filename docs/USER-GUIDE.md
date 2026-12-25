@@ -44,7 +44,7 @@ reuses what was copied then. So:
 Either way, start by copying the plugin from a release tag:
 
 ```bash
-git clone --depth 1 --branch v0.6.9 https://github.com/GravLabs/openrig-honcho
+git clone --depth 1 --branch v0.6.10 https://github.com/GravLabs/openrig-honcho
 cp -r openrig-honcho/plugin <your-rig>/plugins/openrig-honcho
 ```
 
@@ -187,9 +187,12 @@ Keep the plugin in the same folder, so the hooks keep pointing at it:
 2. Rerun the same install command with the same flags (`--dry-run` first): the
    parent folder first, then any subfolders. It changes only what the new
    version needs.
-3. Restart the seats (`rig down <rig>`, then `rig up <rig> --existing`). Hooks
-   read their code from disk on every run, but the `rig_memory` server is a
-   long-running process and picks up new tools only on restart.
+3. From v0.6.10 on, no restart is needed. Hooks read their code from disk on
+   every run, and the `rig_memory` server is a small proxy that starts the new
+   server code on the next call after the version changes (`status` shows
+   "running X, installed Y"). Restart the seats (`rig down <rig>`, then
+   `rig up <rig> --existing`) only when coming from v0.6.9 or older, or when a
+   release's notes say "restart required".
 
 To move the plugin folder, uninstall from the old path first; install refuses a
 folder recorded with a different plugin path, and writes nothing. Uninstall refuses
@@ -411,7 +414,7 @@ Codex install.
 | No memory block at session start | `status`: is the server reachable, is the plugin off (`_config.log`)? A seat with no open work, summary or decisions has nothing to show, which is normal on a new rig or mission. |
 | Messages not appearing in Honcho | `status` spool sizes: held messages are resent by later hooks once the server answers. Derived facts lag minutes behind. |
 | No recall block when a seat writes | Recall shows only for another seat of this rig, only relevant items not yet shown in this conversation, and nothing for a bare acknowledgement. The log's `recall` line says why: `empty`, `terse`, `not-rig`, `timeout`. If every line is `empty`, check that the server has embeddings; raising `HONCHO_RECALL_MAX_DISTANCE` admits looser matches. |
-| `search` is missing from the tools | The `rig_memory` server predates the upgrade; restart the seat. |
+| A new tool is missing, or `status` shows running and installed versions that differ | Make the next call: the proxy swaps to the installed version between calls. If the seat ran v0.6.9 or older at install time, restart it once. |
 | `duplicate-run` lines in the log | Two folders register the hooks for one seat. Rerun the install in the subfolder; it removes its own copy. |
 | Everything lands in mission `general` | Call `mission(id)`, or create queue items with `--mission <id>`. |
 | A seat shows the wrong sender | Check that `HONCHO_PEER` is unset or equals its session name before `@`. `verify: unverified` lines mean the header did not match OpenRig's delivery record. |

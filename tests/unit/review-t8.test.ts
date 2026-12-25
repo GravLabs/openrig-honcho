@@ -592,7 +592,7 @@ describe("T8 review: status", () => {
       const r = await parse(callLine(1, "status"), h.deps);
       expect(r.result.isError).toBeUndefined();
       const text = textOf(r);
-      expect(text.split("\n")[0]).toBe("[authoritative]"); // V2 trust class
+      expect(text.split("\n")[0]).toContain("[authoritative] rig_memory: running"); // V2 trust class + ADR-0030 d4 versions
       const out = JSON.parse(text.slice(text.indexOf("\n") + 1));
       // O3 item 4: the report grew `outcomes` (collector state) - strict
       // list retargeted, same discipline as the T8c-fix note below.
@@ -600,7 +600,7 @@ describe("T8 review: status", () => {
       expect(Object.keys(out)).toEqual([
         "config", "server", "session", "counters", "spool",
         "last_error_at", "last_error_class", "queue", "outcomes", "keyword", "log_tail", "problems", "healthy",
-        "auto_memory",
+        "auto_memory", "rig_memory",
       ]);
       expect(out.config).toEqual({
         host: new URL(h.fake.url).host,
@@ -641,7 +641,7 @@ describe("T8 review: status", () => {
       const r = await parse(callLine(1, "status"), h.deps);
       expect(r.result.isError).toBeUndefined();
       const text = textOf(r);
-      expect(text.split("\n")[0]).toBe("[authoritative]"); // V2 trust class
+      expect(text.split("\n")[0]).toContain("[authoritative] rig_memory: running"); // V2 trust class + ADR-0030 d4 versions
       const out = JSON.parse(text.slice(text.indexOf("\n") + 1));
       expect(out.server).toEqual({ reachable: true, version: "fake-3.6.1" });
       expect(out.problems).toEqual([]);
@@ -682,7 +682,7 @@ describe("T8 review: status", () => {
         ].join("\n") + "\n",
       );
       const text = textOf(await parse(callLine(1, "status"), h.deps));
-      expect(text.split("\n")[0]).toBe("[authoritative]"); // V2 trust class
+      expect(text.split("\n")[0]).toContain("[authoritative] rig_memory: running"); // V2 trust class + ADR-0030 d4 versions
       const out = JSON.parse(text.slice(text.indexOf("\n") + 1));
       expect(out.session.session).toBe("build--general--1");
       expect(out.counters.written).toBe(3);
@@ -720,7 +720,7 @@ describe("T8 review: status", () => {
         JSON.stringify({ session: "build--general--1", messages: [{ peer_id: SELF, content: "canary SpoolCanaryFake0123456789abcdef body" }] }) + "\n",
       );
       const text = textOf(await parse(callLine(1, "status"), h.deps));
-      expect(text.split("\n")[0]).toBe("[authoritative]"); // V2 trust class
+      expect(text.split("\n")[0]).toContain("[authoritative] rig_memory: running"); // V2 trust class + ADR-0030 d4 versions
       const out = JSON.parse(text.slice(text.indexOf("\n") + 1));
       expect(out.spool.live.bytes).toBeGreaterThan(0); // the SIZE is reported...
       expect(out.spool.live.lines).toBe(1);
@@ -737,7 +737,7 @@ describe("T8 review: status", () => {
       const r = await parse(callLine(1, "status"), h.deps);
       expect(r.result.isError).toBeUndefined();
       const text = textOf(r);
-      expect(text.split("\n")[0]).toBe("[authoritative]"); // V2 trust class
+      expect(text.split("\n")[0]).toContain("[authoritative] rig_memory: running"); // V2 trust class + ADR-0030 d4 versions
       const out = JSON.parse(text.slice(text.indexOf("\n") + 1));
       expect(out.server).toEqual({ reachable: false, version: null, error_class: "connect" });
       expect(out.queue).toEqual({ error_class: "connect" });
