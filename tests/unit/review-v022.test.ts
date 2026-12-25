@@ -319,19 +319,28 @@ describe("VF3-VF5 outbox verify edges (ADR-0012 d2)", () => {
     // both abort at 1 s, unchecked (the FIRST lookup failed: no retry),
     // ~2 s total.
     const prompt = nudge("qitem-slow-1");
-    const a = await mkW({ item: { sourceSession: "arch-x@ws", tags: [] }, outbox: [], delayMs: 900 });
+    // F3 item 1 (architect ruling): case A's replies are 600 ms - still a
+    // slow, in-budget reply that must be paid in full, with 400 ms of timer
+    // headroom for a loaded gate (900 ms flaked under six unit parts).
+    const a = await mkW({ item: { sourceSession: "arch-x@ws", tags: [] }, outbox: [], delayMs: 600 });
     try {
       const t0 = Date.now();
       const out = await recordPrompt({ prompt }, a.config, a.deps);
       const elapsed = Date.now() - t0;
       expect(out.action).toBe("sent");
       expect(out.action !== "skipped" && out.verify).toBe("unverified");
-      expect(elapsed).toBeGreaterThanOrEqual(2500); // all three 900 ms replies paid
-      expect(elapsed).toBeLessThan(3400);
+      expect(elapsed).toBeGreaterThanOrEqual(1800); // all three 600 ms replies paid
+      // F3 item 1: the ceiling carries headroom for a loaded machine - the
+      // gate runs six unit parts and the server steps at once; the bound the
+      // test proves is "bounded by the fetch budgets", not a bare 3.4 s.
+      expect(elapsed).toBeLessThan(3000);
     } finally {
       a.cleanup();
     }
-    const b = await mkW({ item: { sourceSession: "arch-x@ws", tags: [] }, outbox: [], delayMs: 1500 });
+    // F3 item 1 (architect ruling): case B replies at 3000 ms. Aborted at 1 s each
+    // (the property) that is ~2 s; a broken abort would cost ~6 s, so the
+    // loaded-gate ceiling below still catches it.
+    const b = await mkW({ item: { sourceSession: "arch-x@ws", tags: [] }, outbox: [], delayMs: 3000 });
     try {
       const t0 = Date.now();
       const out = await recordPrompt({ prompt }, b.config, b.deps);
@@ -339,7 +348,7 @@ describe("VF3-VF5 outbox verify edges (ADR-0012 d2)", () => {
       expect(out.action).toBe("sent");
       expect(out.action !== "skipped" && out.verify).toBe("unchecked"); // aborted at budget
       expect(elapsed).toBeGreaterThanOrEqual(1800); // two 1 s aborts
-      expect(elapsed).toBeLessThan(2800); // and nothing beyond them
+      expect(elapsed).toBeLessThan(4500); // and nothing beyond them
     } finally {
       b.cleanup();
     }

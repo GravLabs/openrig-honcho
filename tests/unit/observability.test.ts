@@ -71,6 +71,10 @@ const seatStats = (dir: string) =>
 // T19b (ADR-0014 d1): the digest adds moment + the per-part COUNTS to the
 // session-start line - counts only, never content, same X1 discipline.
 const LOG_KEYS = new Set([
+  "fast_ok",
+  "fast_ms",
+  "fast_skip",
+  "fast_pruned",
   "ts",
   "hook",
   "peer",

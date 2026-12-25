@@ -33,6 +33,7 @@ import { createClient } from "../src/honcho.ts";
 // (the async writer's stdout cannot reach the turn).
 import { searchSnapshot } from "../src/mcp.ts";
 import { openIndexRO, query as queryKw } from "../src/kwindex.ts";
+import { openFastRO, query as queryFast, fastRecallItems } from "../src/fastindex.ts";
 import { isLocked } from "../src/lock.ts";
 import { fuseRrfIds } from "../src/kwfuse.ts";
 import { qitemIdFromNudge } from "../src/nudge.ts";
@@ -717,6 +718,20 @@ async function main(): Promise<void> {
         }
       }
     }
+    // F2 (ADR-0031 d3 + d5): the fast-tier query runs FIRST, local and
+    // sub-ms, before the fetches. Only other seats' hits: a fast hit from
+    // this seat never shows. Missing or locked file = no hits.
+    const fastItems: { id: string; content: string; at: string }[] = [];
+    if (cfg !== null && cfg.fastTier !== false) {
+      const fh = openFastRO(cfg.stateDir, cfg.workspace);
+      if (fh !== null) {
+        try {
+          fastItems.push(...fastRecallItems(queryFast(fh, query, 20), cfg.peer));
+        } finally {
+          fh.close();
+        }
+      }
+    }
     const results: (Awaited<ReturnType<typeof client.queryConclusions>> | undefined)[] =
       pairs.map(() => undefined);
     const allDone = Promise.all(
@@ -873,6 +888,24 @@ async function main(): Promise<void> {
             id,
             content: (kwById.get(id) as { content: string }).content,
             at: (kwById.get(id) as { at: string }).at,
+          },
+      );
+    }
+    // F2: fuse the fast hits the same way, after the keyword fusion, so the
+    // existing filters (novelty, shown-once, trivia, cap) still apply.
+    if (fastItems.length > 0) {
+      const { order } = fuseRrfIds(
+        aboutSender.map((it) => it.id),
+        fastItems.map((it) => it.id),
+      );
+      const byId = new Map(aboutSender.map((it) => [it.id, it]));
+      const fastById = new Map(fastItems.map((it) => [it.id, it]));
+      aboutSender = order.map(
+        (id) =>
+          byId.get(id) ?? {
+            id,
+            content: (fastById.get(id) as { content: string }).content,
+            at: (fastById.get(id) as { at: string }).at,
           },
       );
     }

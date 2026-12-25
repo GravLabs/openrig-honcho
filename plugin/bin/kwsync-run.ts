@@ -14,6 +14,7 @@ import { createClient } from "../src/honcho.ts";
 import { resolveHarness } from "../src/harness.ts";
 import { logEvent } from "../src/log.ts";
 import { dropDeadScopes, reconcileStep, syncStep } from "../src/kwsync.ts";
+import { metaGet, metaSet, openFast, prune } from "../src/fastindex.ts";
 import { readSettingsFile } from "../src/settings.ts";
 
 async function main(): Promise<void> {
@@ -45,6 +46,25 @@ async function main(): Promise<void> {
         incomplete = rr.incomplete === true;
       }
     }
+    // F3 item 2 (ADR-0031 d4): the fast-tier prune rides this detached run,
+    // at most once a day (the file's own meta stamp). Never in a hook.
+    let fastPruned = 0;
+    if (cfg.fastTier !== false) {
+      const fh = openFast(cfg.stateDir, cfg.workspace);
+      if (fh !== null) {
+        try {
+          const today = new Date().toISOString().slice(0, 10);
+          if (metaGet(fh, "fast_prune_at") !== today) {
+            fastPruned = prune(fh, 14);
+            // N-R55b-4: the stamp moves only when the prune actually ran -
+            // a busy day retries on the next run instead of skipping
+            if (fastPruned > 0) metaSet(fh, "fast_prune_at", today);
+          }
+        } finally {
+          fh.close();
+        }
+      }
+    }
     logEvent(cfg, {
       hook: "kwsync",
       event: kw.skipped !== undefined ? "skipped" : "done",
@@ -56,6 +76,7 @@ async function main(): Promise<void> {
       ...(reconciled > 0 ? { kw_reconciled: reconciled } : {}),
       ...(incomplete ? { kw_reconcile_incomplete: 1 } : {}),
       ...(dropped > 0 ? { kw_dropped_scope: dropped } : {}),
+      ...(fastPruned > 0 ? { fast_pruned: fastPruned } : {}),
     });
   } catch {
     logEvent(cfg, {

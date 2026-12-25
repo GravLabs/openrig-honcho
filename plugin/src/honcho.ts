@@ -87,6 +87,9 @@ export interface SearchMessage {
   peer_id: string;
   session_id: string;
   created_at?: string;
+  /** F2 (ADR-0031 d3): "message" on fast-tier hits - labelled as messages,
+   * never facts. Absent on Honcho message hits. */
+  trust?: string;
 }
 
 /** A stored message as the session messages list answers it (T24: the

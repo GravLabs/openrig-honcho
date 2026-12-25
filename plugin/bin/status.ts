@@ -65,6 +65,12 @@ function humanLines(
         ? `keyword index: ${st.keyword.problem === null ? (Object.entries(st.keyword.lag).some(([k, v]) => v !== "unknown" && v !== "0" && parseInt(v, 10) > 24) ? "filling" : "ok") : `PROBLEM - ${st.keyword.problem}`} - rows ${st.keyword.rows}, pairs ${st.keyword.pairs}, ${st.keyword.size_mb} MB at ${st.keyword.path}, last sync ${st.keyword.last_sync ?? "never"}, last reconcile ${st.keyword.last_reconcile ?? "never"}, lag ${Object.entries(st.keyword.lag).map(([k, v]) => `${k}=${v}`).join(" ") || "-"}`
         : `keyword index: on but no index file yet at ${st.keyword.path}`
       : `keyword index: off${st.keyword.exists ? ` - files at ${st.keyword.path}, delete them to reclaim` : ""}`,
+    // F3 item 3 (ADR-0031 d6): the fast-tier line
+    st.fast.on
+      ? st.fast.state === "PROBLEM"
+        ? `fast tier: PROBLEM - ${st.fast.skips_24h} skips vs ${st.fast.writes_24h} writes in 24 h${st.fast.readable ? "" : ", file unreadable"}`
+        : `fast tier: ${st.fast.state} - rows ${st.fast.rows}, ${st.fast.size_mb} MB at ${st.fast.path}, newest ${st.fast.newest_age_s === null ? "never" : `${st.fast.newest_age_s} s old`}, skips ${st.fast.skips_24h} in 24 h`
+      : `fast tier: off${st.fast.exists ? ` - file at ${st.fast.path}` : ""}`,
   ];
   if (st.problems.length > 0) lines.push(`problems: ${st.problems.join("; ")}`);
   for (const l of st.log_tail) {

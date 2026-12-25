@@ -100,6 +100,11 @@ export interface Config {
    * compiling (use sites read it as `!== false`, on by default).
    */
   keyword?: boolean;
+  /**
+   * F1 (ADR-0031 decision 6): the local fast-tier message index switch -
+   * HONCHO_FAST_TIER, default on. Off means no file is opened or created.
+   */
+  fastTier?: boolean;
 }
 
 export interface Disabled {
@@ -359,5 +364,6 @@ export function loadConfig(
     skipRoutine: readBool(env.HONCHO_SKIP_ROUTINE, true),
     // K2: on by default; HONCHO_KEYWORD=off/false/0/no disables the sync.
     keyword: readBool(env.HONCHO_KEYWORD, true),
+    fastTier: readBool(env.HONCHO_FAST_TIER, true),
   };
 }

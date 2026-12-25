@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.7.0 (2026-12-25)
+
+A local fast tier for recent memory (ADR-0031).
+
+- **Recent work is found reliably.** Each rig keeps one small local full-text index of every message from the
+  last 14 days, written by the hooks the moment a message is sent (about 1 ms). `search`, recall, the claim
+  pointer and `ask` read it beside Honcho and merge by reciprocal rank. On live pilots, a 3-word search for a
+  message from the last two hours found it 13 times in 20 before and 20 in 20 with the fast tier.
+- **Memory keeps working during outages.** When the server or the engine is down, search, recall and `ask`
+  answer from the fast tier and the keyword index, and say "server unreachable: local results only".
+- **Safe by design.** Fast-tier hits are always labelled as messages and never become facts, decisions in force
+  or approvals; a seat's recall never shows its own messages back; a busy or unreadable file is skipped, never
+  renamed or rebuilt unless it is really corrupt.
+- **Small.** At most a few MB per rig (4.7 MB for the busiest pilot over 14 days); pruned daily in the
+  background. `status` and the daily report show rows, size, newest age and write/skip counts.
+- **On by default.** `HONCHO_FAST_TIER=0` turns it off. No settings change on upgrade, and no restart: the
+  v0.6.10 proxy switches to the new version on the next call.
+
 ## v0.6.10 (2026-12-24)
 
 Faster releases, and plugin updates without seat restarts (ADR-0030).

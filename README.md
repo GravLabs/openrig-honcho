@@ -1,7 +1,7 @@
 # openrig-honcho
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.6.10-green.svg)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v0.7.0-green.svg)](CHANGELOG.md)
 [![Honcho](https://img.shields.io/badge/Honcho-3.5--3.9-orange.svg)](https://github.com/plastic-labs/honcho)
 
 **Shared memory for a team of coding agents.** A plugin for Claude Code and Codex seats in
@@ -47,7 +47,7 @@ as the human speaking, give every seat the same identity, and skip memory on res
 
 ```bash
 # 1. Get the plugin from a release tag.
-git clone --depth 1 --branch v0.6.10 https://github.com/GravLabs/openrig-honcho
+git clone --depth 1 --branch v0.7.0 https://github.com/GravLabs/openrig-honcho
 cp -r openrig-honcho/plugin my-rig/plugins/openrig-honcho
 
 # 2. Create the rig's workspace once. The plugin never creates or deletes workspaces.
@@ -136,6 +136,7 @@ is no config file. An invalid setting turns the plugin off and logs the reason, 
 | `HONCHO_LEADER_PEER` | the observing seat | The one seat whose decisions every seat sees. |
 | `HONCHO_ENABLED` | `true` | `false` turns the plugin off: no network, no files. |
 | `HONCHO_RECALL` | on | `off` turns off only the recall block. |
+| `HONCHO_FAST_TIER` | on | The local fast tier (v0.7, ADR-0031): one SQLite FTS5 file per rig workspace at `<HONCHO_STATE_DIR>/<workspace>/fast/messages.db`, written by the hooks before each message is sent, holding the last 14 days of redacted messages so recent memory is searchable within a second and through outages. `search`, recall, the pointer and the ask brief fuse its hits; when Honcho is unreachable they serve it plus the keyword index and say "server unreachable: local results only". A daily prune in the detached runner keeps the 14-day window. `off` means no file is opened or created. |
 
 The [user guide](docs/USER-GUIDE.md#settings) lists every setting.
 

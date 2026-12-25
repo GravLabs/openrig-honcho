@@ -7,12 +7,23 @@
 import { describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { makeTempDir } from "../support/tempdir.ts";
+import { makeTempDir, trackTempDir } from "../support/tempdir.ts";
+import { existsSync, mkdtempSync } from "node:fs";
 import { scratchName } from "../support/scratch.ts";
 import { startFakeHoncho, type FakeHoncho } from "../support/fake-honcho.ts";
 import { codexHookGroups, findHookCoverage } from "../../plugin/src/hookCoverage.ts";
 import { readSettingsFile } from "../../plugin/src/settings.ts";
 import { autoMemoryState } from "../../plugin/src/status.ts";
+
+// F3 item 1: the root-marker pins must not see a stray /tmp root marker left
+// by a concurrent gate step. Build every tree under a marker-free root:
+// /dev/shm when it exists and is writable, else /tmp.
+const cleanRoot = (prefix: string): string => {
+  const base = existsSync("/dev/shm") ? "/dev/shm" : "/tmp";
+  // N-R55b-3: tracked like makeTempDir's, so the trees are cleaned up
+  return trackTempDir(mkdtempSync(join(base, `ohr-${prefix}`)));
+};
+
 
 const REPO = join(import.meta.dir, "..", "..");
 const CLONE = "/home/x/clone/openrig-honcho/bin"; // decoy: a clone we never touch
@@ -33,52 +44,52 @@ const putSettings = (dir: string, file: string, obj: unknown): string => {
 
 describe("hookCoverage: findHookCoverage, claude harness", () => {
   test("own settings.local.json runs our hooks", () => {
-    const cwd = makeTempDir("hc-local-");
+    const cwd = cleanRoot("hc-local-");
     const f = putSettings(cwd, "settings.local.json", OUR_HOOKS);
-    expect(findHookCoverage({ cwd, home: makeTempDir("hc-home-"), harness: "claude" }))
+    expect(findHookCoverage({ cwd, home: cleanRoot("hc-home-"), harness: "claude" }))
       .toEqual({ present: true, where: f });
   });
 
   test("project settings.json (not .local) covers it", () => {
-    const cwd = makeTempDir("hc-proj-");
+    const cwd = cleanRoot("hc-proj-");
     const f = putSettings(cwd, "settings.json", OUR_HOOKS);
-    expect(findHookCoverage({ cwd, home: makeTempDir("hc-home-"), harness: "claude" }).where).toBe(f);
+    expect(findHookCoverage({ cwd, home: cleanRoot("hc-home-"), harness: "claude" }).where).toBe(f);
   });
 
   test("the user's ~/.claude/settings.json covers it", () => {
-    const cwd = makeTempDir("hc-cwd-");
-    const home = makeTempDir("hc-home-");
+    const cwd = cleanRoot("hc-cwd-");
+    const home = cleanRoot("hc-home-");
     const f = putSettings(home, "settings.json", OUR_HOOKS);
     expect(findHookCoverage({ cwd, home, harness: "claude" }).where).toBe(f);
   });
 
   test("ancestor inside the same git working tree covers it", () => {
-    const root = makeTempDir("hc-git-");
+    const root = cleanRoot("hc-git-");
     mkdirSync(join(root, ".git"));
     const f = putSettings(root, "settings.local.json", OUR_HOOKS);
     const cwd = join(root, "pods");
     mkdirSync(cwd);
-    expect(findHookCoverage({ cwd, home: makeTempDir("hc-home-"), harness: "claude" }).where).toBe(f);
+    expect(findHookCoverage({ cwd, home: cleanRoot("hc-home-"), harness: "claude" }).where).toBe(f);
   });
 
   test("ancestor with NO working tree covers nothing (plain-folder shape)", () => {
-    const root = makeTempDir("hc-nogit-"); // temp: no .git anywhere at or above
+    const root = cleanRoot("hc-nogit-"); // temp: no .git anywhere at or above
     putSettings(root, "settings.local.json", OUR_HOOKS);
     const cwd = join(root, "pods");
     mkdirSync(cwd);
-    expect(findHookCoverage({ cwd, home: makeTempDir("hc-home-"), harness: "claude" }))
+    expect(findHookCoverage({ cwd, home: cleanRoot("hc-home-"), harness: "claude" }))
       .toEqual({ present: false, where: null });
   });
 
   test("ancestor ABOVE the working-tree root covers nothing", () => {
-    const outer = makeTempDir("hc-above-");
+    const outer = cleanRoot("hc-above-");
     putSettings(outer, "settings.local.json", OUR_HOOKS);
     const repo = join(outer, "repo");
     mkdirSync(repo);
     mkdirSync(join(repo, ".git"));
     const cwd = join(repo, "pods");
     mkdirSync(cwd);
-    expect(findHookCoverage({ cwd, home: makeTempDir("hc-home-"), harness: "claude" }).present).toBe(false);
+    expect(findHookCoverage({ cwd, home: cleanRoot("hc-home-"), harness: "claude" }).present).toBe(false);
   });
 
   test("F-A (R25): seat IS the working-tree root - nothing above it counts", () => {
@@ -86,22 +97,22 @@ describe("hookCoverage: findHookCoverage, claude harness", () => {
     // with our hooks only in a folder ABOVE that root (every pilot's
     // root seat hit exactly this). Claude applies nothing from
     // above the root, so the installer must write and status must say miss.
-    const outer = makeTempDir("hc-fa-");
+    const outer = cleanRoot("hc-fa-");
     putSettings(outer, "settings.local.json", OUR_HOOKS);
     const repo = join(outer, "repo");
     mkdirSync(repo);
     mkdirSync(join(repo, ".git"));
-    expect(findHookCoverage({ cwd: repo, home: makeTempDir("hc-home-"), harness: "claude" }))
+    expect(findHookCoverage({ cwd: repo, home: cleanRoot("hc-home-"), harness: "claude" }))
       .toEqual({ present: false, where: null });
   });
 
   test("item 5 (R25 amendment): plugin-mode Claude seat - the plugin hooks.json counts", () => {
-    const outer = makeTempDir("hc-pm-");
+    const outer = cleanRoot("hc-pm-");
     const proot = join(outer, "openrig-honcho"); // identity: a folder named openrig-honcho (T15b)
     mkdirSync(join(proot, "hooks"), { recursive: true });
-    const seat = makeTempDir("hc-pm-seat-"); // settings name no bins (enabledPlugins only)
+    const seat = cleanRoot("hc-pm-seat-"); // settings name no bins (enabledPlugins only)
     // plugin root set WITHOUT a hooks.json: still missing
-    expect(findHookCoverage({ cwd: seat, home: makeTempDir("hc-home-"), harness: "claude", pluginRoot: proot }).present)
+    expect(findHookCoverage({ cwd: seat, home: cleanRoot("hc-home-"), harness: "claude", pluginRoot: proot }).present)
       .toBe(false);
     // the real plugin/hooks/hooks.json shape: ${CLAUDE...} literal, expanded
     // by findHookCoverage exactly as Claude Code expands it at load time
@@ -110,7 +121,7 @@ describe("hookCoverage: findHookCoverage, claude harness", () => {
       join(proot, "hooks", "hooks.json"),
       JSON.stringify({ hooks: { SessionStart: [{ matcher: "startup", hooks: [{ type: "command", command: cmd }] }] } }),
     );
-    const hit = findHookCoverage({ cwd: seat, home: makeTempDir("hc-home-"), harness: "claude", pluginRoot: proot });
+    const hit = findHookCoverage({ cwd: seat, home: cleanRoot("hc-home-"), harness: "claude", pluginRoot: proot });
     expect(hit.present).toBe(true);
     expect(hit.where).toBe(join(proot, "hooks", "hooks.json"));
     expect(hit.from).toBe(proot); // human line: hooks come from <plugin root>
@@ -121,9 +132,9 @@ describe("hookCoverage: findHookCoverage, claude harness", () => {
     // rule (openrig-honcho segment required) read hooks: missing for a live
     // plugin seat. <pluginRoot>/hooks/hooks.json is the RUNNING plugin's own
     // file: there only the bin-name test applies after the expansion.
-    const seat = makeTempDir("hc-ng24-seat-");
+    const seat = cleanRoot("hc-ng24-seat-");
     const mkPlugin = (leaf: string, bin: string): string => {
-      const proot = join(makeTempDir("hc-ng24-"), leaf);
+      const proot = join(cleanRoot("hc-ng24-"), leaf);
       mkdirSync(join(proot, "hooks"), { recursive: true });
       writeFileSync(
         join(proot, "hooks", "hooks.json"),
@@ -135,28 +146,28 @@ describe("hookCoverage: findHookCoverage, claude harness", () => {
       return proot;
     };
     const renamed = mkPlugin("rig-memory", "recall"); // no openrig-honcho segment anywhere
-    const hit = findHookCoverage({ cwd: seat, home: makeTempDir("hc-home-"), harness: "claude", pluginRoot: renamed });
+    const hit = findHookCoverage({ cwd: seat, home: cleanRoot("hc-home-"), harness: "claude", pluginRoot: renamed });
     expect(hit.present).toBe(true);
     expect(hit.from).toBe(renamed);
     // bin-name-only still means OUR bins: bin/other.ts is not coverage (G8 shape)
     const foreign = mkPlugin("rig-memory", "other");
-    expect(findHookCoverage({ cwd: seat, home: makeTempDir("hc-home-"), harness: "claude", pluginRoot: foreign }).present)
+    expect(findHookCoverage({ cwd: seat, home: cleanRoot("hc-home-"), harness: "claude", pluginRoot: foreign }).present)
       .toBe(false);
   });
 
   test("ancestor with ONLY foreign hooks covers nothing", () => {
-    const root = makeTempDir("hc-fore-");
+    const root = cleanRoot("hc-fore-");
     mkdirSync(join(root, ".git"));
     putSettings(root, "settings.local.json", FOREIGN_HOOKS);
     const cwd = join(root, "pods");
     mkdirSync(cwd);
-    expect(findHookCoverage({ cwd, home: makeTempDir("hc-home-"), harness: "claude" }).present).toBe(false);
+    expect(findHookCoverage({ cwd, home: cleanRoot("hc-home-"), harness: "claude" }).present).toBe(false);
   });
 });
 
 describe("hookCoverage: findHookCoverage, codex harness", () => {
   const seat = (): { s: string; settings: string } => {
-    const s = makeTempDir("hc-cx-");
+    const s = cleanRoot("hc-cx-");
     const dir = join(s, ".codex", "openrig-honcho");
     mkdirSync(dir, { recursive: true });
     const settings = join(dir, "settings.json");
@@ -169,24 +180,24 @@ describe("hookCoverage: findHookCoverage, codex harness", () => {
     const { s, settings } = seat();
     const hooksJson = join(s, ".codex", "hooks.json");
     writeFileSync(hooksJson, `${JSON.stringify(OUR_HOOKS, null, 2)}\n`);
-    expect(findHookCoverage({ cwd: s, home: makeTempDir("hc-home-"), harness: "codex", settingsPath: settings }))
+    expect(findHookCoverage({ cwd: s, home: cleanRoot("hc-home-"), harness: "codex", settingsPath: settings }))
       .toEqual({ present: true, where: hooksJson });
   });
 
   test("no hooks.json: absent", () => {
     const { s, settings } = seat();
-    expect(findHookCoverage({ cwd: s, home: makeTempDir("hc-home-"), harness: "codex", settingsPath: settings }).present)
+    expect(findHookCoverage({ cwd: s, home: cleanRoot("hc-home-"), harness: "codex", settingsPath: settings }).present)
       .toBe(false);
   });
 
   test("no --settings path at all: absent", () => {
     const { s } = seat();
-    expect(findHookCoverage({ cwd: s, home: makeTempDir("hc-home-"), harness: "codex", settingsPath: null }).present)
+    expect(findHookCoverage({ cwd: s, home: cleanRoot("hc-home-"), harness: "codex", settingsPath: null }).present)
       .toBe(false);
   });
 
   test("F-B (R25, probe C S2): a hook-skipped seat is covered by its FULL ancestor layer", () => {
-    const root = makeTempDir("hc-cx-root-");
+    const root = cleanRoot("hc-cx-root-");
     mkdirSync(join(root, ".git")); // the default root marker sits at the project root
     mkdirSync(join(root, ".codex", "openrig-honcho"), { recursive: true });
     const ancSettings = join(root, ".codex", "openrig-honcho", "settings.json");
@@ -201,7 +212,7 @@ describe("hookCoverage: findHookCoverage, codex harness", () => {
     const settings = join(pods, ".codex", "openrig-honcho", "settings.json");
     writeFileSync(settings, '{"HONCHO_URL":"http://127.0.0.1:9/v3"}\n');
     chmodSync(settings, 0o600);
-    const home = makeTempDir("hc-home-"); // no config.toml: default markers [".git"]
+    const home = cleanRoot("hc-home-"); // no config.toml: default markers [".git"]
     const r = findHookCoverage({ cwd: pods, home, harness: "codex", settingsPath: settings });
     expect(r.present).toBe(true);
     expect(r.where).toBe(ancHooks);
@@ -215,7 +226,7 @@ describe("hookCoverage: findHookCoverage, codex harness", () => {
 
 describe("settings: relative --settings resolves against cwd (ADR-0021 d2)", () => {
   test("a relative path reads the file under the current folder", () => {
-    const dir = makeTempDir("hc-rel-");
+    const dir = cleanRoot("hc-rel-");
     const before = process.cwd();
     try {
       process.chdir(dir);
@@ -230,7 +241,7 @@ describe("settings: relative --settings resolves against cwd (ADR-0021 d2)", () 
   });
 
   test("a relative path to an absent file reports settings-missing, not settings-relative-path", () => {
-    const dir = makeTempDir("hc-rel-abs-");
+    const dir = cleanRoot("hc-rel-abs-");
     const before = process.cwd();
     try {
       process.chdir(dir);
@@ -274,8 +285,8 @@ describe("status bin: hooks line + exit code + relative --settings", () => {
   test("claude seat without hooks: exit 1, hooks.present false, the exact line", async () => {
     const fake: FakeHoncho = await startFakeHoncho();
     try {
-      const seatDir = makeTempDir("hc-bin-nohooks-"); // no settings anywhere, HOME apart
-      const home = makeTempDir("hc-bin-home-");
+      const seatDir = cleanRoot("hc-bin-nohooks-"); // no settings anywhere, HOME apart
+      const home = cleanRoot("hc-bin-home-");
       const env = { ...baseEnv(home, fake.url), HOME: home, HONCHO_STATE_DIR: home };
       const j = await spawnStatus(seatDir, env, ["--json"]);
       expect(j.code, j.out + j.err).toBe(1);
@@ -294,7 +305,7 @@ describe("status bin: hooks line + exit code + relative --settings", () => {
   test("codex seat, RELATIVE --settings: works, hooks from hooks.json, exit 0", async () => {
     const fake: FakeHoncho = await startFakeHoncho();
     try {
-      const s = makeTempDir("hc-bin-cx-");
+      const s = cleanRoot("hc-bin-cx-");
       const dir = join(s, ".codex", "openrig-honcho");
       mkdirSync(dir, { recursive: true });
       const settingsPath = join(dir, "settings.json");
@@ -329,8 +340,8 @@ describe("status bin: hooks line + exit code + relative --settings", () => {
   test("claude seat with our key: exit 0, the off line, auto_memory in JSON", async () => {
     const fake: FakeHoncho = await startFakeHoncho();
     try {
-      const seatDir = makeTempDir("hc-bin-am-off-");
-      const home = makeTempDir("hc-bin-am-home-");
+      const seatDir = cleanRoot("hc-bin-am-off-");
+      const home = cleanRoot("hc-bin-am-home-");
       putSettings(seatDir, "settings.local.json", { ...OUR_HOOKS, autoMemoryEnabled: false });
       const env = { ...baseEnv(home, fake.url), HOME: home, HONCHO_STATE_DIR: home };
       const r = await spawnStatus(seatDir, env, []);
@@ -348,8 +359,8 @@ describe("status bin: hooks line + exit code + relative --settings", () => {
   test("claude seat WITHOUT the key stays healthy: the on line, default and true variants", async () => {
     const fake: FakeHoncho = await startFakeHoncho();
     try {
-      const seatDir = makeTempDir("hc-bin-am-on-");
-      const home = makeTempDir("hc-bin-am-home2-");
+      const seatDir = cleanRoot("hc-bin-am-on-");
+      const home = cleanRoot("hc-bin-am-home2-");
       const env = { ...baseEnv(home, fake.url), HOME: home, HONCHO_STATE_DIR: home };
       putSettings(seatDir, "settings.local.json", OUR_HOOKS); // no key at all
       const r1 = await spawnStatus(seatDir, env, []);
@@ -368,8 +379,8 @@ describe("status bin: hooks line + exit code + relative --settings", () => {
 
 describe("autoMemoryState (ADR-0021 d6, N-R26-3 precedence)", () => {
   test("absent everywhere: on with the default detail naming the chain", () => {
-    const dir = makeTempDir("am-absent-");
-    const home = makeTempDir("am-home-");
+    const dir = cleanRoot("am-absent-");
+    const home = cleanRoot("am-home-");
     const st = autoMemoryState(dir, home);
     expect(st.off).toBe(false);
     expect(st.detail).toContain("(Claude default: on)");
@@ -379,8 +390,8 @@ describe("autoMemoryState (ADR-0021 d6, N-R26-3 precedence)", () => {
   });
 
   test("a present-but-unreadable folder-local file is the honest answer", () => {
-    const dir = makeTempDir("am-broken-");
-    const home = makeTempDir("am-home2-");
+    const dir = cleanRoot("am-broken-");
+    const home = cleanRoot("am-home2-");
     mkdirSync(join(dir, ".claude"), { recursive: true });
     writeFileSync(join(dir, ".claude/settings.local.json"), "{{{not json\n");
     const st = autoMemoryState(dir, home);
@@ -391,18 +402,18 @@ describe("autoMemoryState (ADR-0021 d6, N-R26-3 precedence)", () => {
   });
 
   test("the first source that sets the key wins: local, then project, then user", () => {
-    const home = makeTempDir("am-home3-");
+    const home = cleanRoot("am-home3-");
     mkdirSync(join(home, ".claude"), { recursive: true });
     writeFileSync(join(home, ".claude", "settings.json"), `${JSON.stringify({ autoMemoryEnabled: false }, null, 2)}\n`);
-    const a = makeTempDir("am-user-"); // nothing in the folder: the user file decides
+    const a = cleanRoot("am-user-"); // nothing in the folder: the user file decides
     expect(autoMemoryState(a, home)).toEqual({
       off: true,
       detail: `autoMemoryEnabled=false in ${join(home, ".claude", "settings.json")}`,
     });
-    const b = makeTempDir("am-proj-"); // project false wins over user false (first setter)
+    const b = cleanRoot("am-proj-"); // project false wins over user false (first setter)
     putSettings(b, "settings.json", { autoMemoryEnabled: false });
     expect(autoMemoryState(b, home).detail).toContain(join(b, ".claude", "settings.json"));
-    const c = makeTempDir("am-local-"); // local true beats project false
+    const c = cleanRoot("am-local-"); // local true beats project false
     putSettings(c, "settings.json", { autoMemoryEnabled: false });
     putSettings(c, "settings.local.json", { autoMemoryEnabled: true });
     const sc = autoMemoryState(c, home);

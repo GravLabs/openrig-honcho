@@ -44,6 +44,7 @@ import { autoMemoryState, collectStatus } from "./status.ts";
 import { classTag, trustClass, trustTag, type TrustClass } from "./trust.ts";
 import { isLocked } from "./lock.ts";
 import { openIndexRO, query as queryKw } from "./kwindex.ts";
+import { openFastRO, query as queryFast, type FastHit } from "./fastindex.ts";
 import { fuseRrfIds } from "./kwfuse.ts";
 import { ownerTurnCheck, readTurn } from "./turn.ts";
 import { readFileSync } from "node:fs";
@@ -468,6 +469,8 @@ async function callAsk(deps: McpDeps, args: Record<string, unknown>): Promise<Ca
       }
     }
   }
+  // F2 item 4 (ADR-0031 d5): the outage line, one line, search and ask only
+  if (snap.localOnly) push("server unreachable: local results only");
   if (nInForce + nEnded + nFacts + nMsgs === 0) {
     return {
       res: textResult(`not in memory\n[${trustClass("ask")}]`),
@@ -575,6 +578,10 @@ export async function searchSnapshot(
   marksState: "ok" | "failed" | "wall" | "capped" | undefined;
   /** K3: keyword items in the final result (count only). */
   kwHits: number;
+  /** F2: fast-tier hits in the final Messages section (count only). */
+  fastHits: number;
+  /** F2 item 4: true when no content call answered - local results only. */
+  localOnly: boolean;
 }> {
   const mission = normalizeMission(readRigMission(config.stateDir, config.workspace).mission);
   // the server names scope peers scope.<scope> (missions.scopeFor, same as
@@ -615,11 +622,27 @@ export async function searchSnapshot(
       }
     }
   }
+  // F2 (ADR-0031 d3): the fast-tier query runs FIRST, like the keyword one -
+  // local, sub-ms, read-only. Missing or locked file simply yields no hits.
+  const fastList: FastHit[] = [];
+  if (fuse && config.fastTier !== false) {
+    const fh = openFastRO(config.stateDir, config.workspace);
+    if (fh !== null) {
+      try {
+        fastList.push(...queryFast(fh, query, 20));
+      } finally {
+        fh.close();
+      }
+    }
+  }
   // each job writes its own slot the moment it answers, so the snapshot at
   // the wall IS "what finished" (a late answer still lands, but this frame
   // is already on its way out)
   const mem: (Conclusion[] | undefined)[] = pairs.map(() => undefined);
   let msgs: SearchMessage[] | undefined;
+  // F2 item 4: local-only when NO content call answered (outage). Declared
+  // before the jobs so nothing reads it before its declaration.
+  let anyContent = false;
   const jobs: Promise<void>[] = pairs.map(async (p, i) => {
     try {
       const r = await client.queryConclusions({
@@ -628,7 +651,10 @@ export async function searchSnapshot(
         distance: SEARCH_DISTANCE,
         filters: { observer: p.observer, observed: p.observed },
       });
-      if (r.ok) mem[i] = r.data;
+      if (r.ok) {
+        mem[i] = r.data;
+        anyContent = true;
+      }
     } catch {
       // a failed pair stays an empty slot; the note counts it
     }
@@ -637,7 +663,10 @@ export async function searchSnapshot(
     (async () => {
       try {
         const r = await client.searchMessages({ query, limit: SEARCH_MSG_LIMIT });
-        if (r.ok) msgs = r.data;
+        if (r.ok) {
+          msgs = r.data;
+          anyContent = true;
+        }
       } catch {
         // ditto
       }
@@ -734,12 +763,57 @@ export async function searchSnapshot(
     memories.length = 0;
     memories.push(...ordered);
   }
-  const messages = msgs ?? [];
+  let messages = msgs ?? [];
+  // F2 (ADR-0031 d3): fast-tier hits join the Messages section, fused with
+  // Honcho's message hits by RRF (k = 60). Dedupe by metadata.client_id when
+  // the Honcho record carries one, else by content equality. Fast hits are
+  // labelled as messages, never facts.
+  let fastHits = 0;
+  if (fastList.length > 0) {
+    const byClientId = new Map<string, SearchMessage>();
+    const byContent = new Map<string, SearchMessage>();
+    for (const m of messages) {
+      const cid = (m as { metadata?: { client_id?: string } }).metadata?.client_id;
+      if (cid !== undefined) byClientId.set(cid, m);
+      byContent.set(m.content, m);
+    }
+    const fastOnly = fastList.filter(
+      (f) => !byClientId.has(f.client_id) && !byContent.has(f.text),
+    );
+    if (fastOnly.length > 0) {
+      const { order } = fuseRrfIds(
+        messages.map((m) => m.id),
+        fastOnly.map((f) => f.client_id),
+      );
+      const honchoById = new Map(messages.map((m) => [m.id, m]));
+      const fastById = new Map(fastOnly.map((f) => [f.client_id, f]));
+      const merged: SearchMessage[] = [];
+      for (const id of order) {
+        const h = honchoById.get(id);
+        if (h !== undefined) {
+          merged.push(h);
+          continue;
+        }
+        const f = fastById.get(id) as FastHit;
+        merged.push({
+          id: f.client_id,
+          content: f.text,
+          peer_id: f.sender,
+          session_id: f.session,
+          created_at: f.created_at,
+          trust: "message",
+        });
+      }
+      messages = merged;
+      fastHits = fastOnly.length;
+    }
+  }
+  const localOnly = !anyContent;
   const unfinished = total - (finishedPairs + (msgs !== undefined ? 1 : 0));
-  return { memories, messages, superseded, total, unfinished, wallHit, marksState, kwHits };
+  return { memories, messages, superseded, total, unfinished, wallHit, marksState, kwHits, fastHits, localOnly };
 }
 
-async function callSearch(deps: McpDeps, args: Record<string, unknown>): Promise<CallOutcome> {
+export async function callSearch(deps: McpDeps, args: Record<string, unknown>): Promise<CallOutcome> {
   const config = deps.config;
   const client = deps.client;
   if (config === null || client === null)
@@ -759,9 +833,9 @@ async function callSearch(deps: McpDeps, args: Record<string, unknown>): Promise
     // K3: keyword items in the final result, count only, only when there are
     ...(snap.kwHits > 0 ? { kw_hits: snap.kwHits } : {}),
   };
-  if (unfinished === total && memories.length === 0) {
-    // nothing at all came back (keyword-only hits still count as a result):
-    // a clean failure, not an empty success
+  if (unfinished === total && memories.length === 0 && messages.length === 0 && snap.kwHits === 0 && snap.fastHits === 0) {
+    // nothing at all came back (keyword-only or fast-tier hits still count
+    // as a result): a clean failure, not an empty success
     return {
       res: textResult(wallHit ? "search timed out: nothing returned" : "search failed: nothing returned", true),
       refused: false,
@@ -797,6 +871,8 @@ async function callSearch(deps: McpDeps, args: Record<string, unknown>): Promise
   });
   lines.push("Messages:");
   if (messages.length === 0) lines.push("(none)");
+  // F2 item 4 (ADR-0031 d5): the outage line, one line, search and ask only
+  if (snap.localOnly) lines.push("server unreachable: local results only");
   for (const m of messages) {
     const age = ageLabel(now, String(m.created_at ?? "")) ?? "undated";
     lines.push(`- ${x3(String(m.peer_id))}, ${age}${trustTag("message")}`);

@@ -44,7 +44,7 @@ reuses what was copied then. So:
 Either way, start by copying the plugin from a release tag:
 
 ```bash
-git clone --depth 1 --branch v0.6.10 https://github.com/GravLabs/openrig-honcho
+git clone --depth 1 --branch v0.7.0 https://github.com/GravLabs/openrig-honcho
 cp -r openrig-honcho/plugin <your-rig>/plugins/openrig-honcho
 ```
 
@@ -240,6 +240,7 @@ off and writes the reason, never the value, to `<state dir>/log/_config.log`.
 | `HONCHO_STATE_DIR` | `~/.openrig-honcho` | The active mission, seat state, held messages and logs. |
 | `HONCHO_TIMEOUT_MS` | `3000` | Per-request timeout, 1 to 60000. |
 | `HONCHO_RECALL` | on | `off` turns off only the recall block. |
+| `HONCHO_FAST_TIER` | on | The local fast tier (v0.7, ADR-0031): one SQLite FTS5 file per rig workspace at `<HONCHO_STATE_DIR>/<workspace>/fast/messages.db`, written by the hooks before each message is sent, holding the last 14 days of redacted messages. `search`, recall, the pointer and the ask brief fuse its hits; through outages they serve it plus the keyword index and say "server unreachable: local results only". A daily prune keeps the window. `off` means no file is opened or created. |
 | `HONCHO_KEYWORD` | on | The local keyword index (v0.6.8, ADR-0028): each seat keeps a small SQLite copy of the memory its `search` and recall read, filled in the background after each turn, and adds exact-word matches to Honcho's results. `off` turns off the index and its fusion; the files stay at `<HONCHO_STATE_DIR>/<workspace>/kwindex/` until you delete them. |
 | `HONCHO_RECALL_MAX_DISTANCE` | `0.45` | How close a memory must be to the message to be recalled, 0.05 to 1. Higher lets in less related memories. |
 | `HONCHO_RECALL_HOLDOUT` | `0` | Measurement knob (ADR-0013): the share of eligible recall blocks that are computed and logged but not shown, so memory's effect can be compared against what a seat does anyway. A number 0 to 0.9; the same message always takes the same arm. `0` shows every block, as today. |
@@ -411,6 +412,7 @@ Codex install.
 
 | Symptom | Check |
 |---|---|
+| Recent messages not searchable yet | The fast tier covers the last 14 days locally: `status` shows its rows, size and newest age; `off` (HONCHO_FAST_TIER) means no file. Honcho's own search waits on the deriver; the fast tier does not. |
 | No memory block at session start | `status`: is the server reachable, is the plugin off (`_config.log`)? A seat with no open work, summary or decisions has nothing to show, which is normal on a new rig or mission. |
 | Messages not appearing in Honcho | `status` spool sizes: held messages are resent by later hooks once the server answers. Derived facts lag minutes behind. |
 | No recall block when a seat writes | Recall shows only for another seat of this rig, only relevant items not yet shown in this conversation, and nothing for a bare acknowledgement. The log's `recall` line says why: `empty`, `terse`, `not-rig`, `timeout`. If every line is `empty`, check that the server has embeddings; raising `HONCHO_RECALL_MAX_DISTANCE` admits looser matches. |

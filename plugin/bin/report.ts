@@ -21,6 +21,7 @@ import { outcomesFile, readOutcomeLines, type OutcomeRecord } from "../src/outco
 import { readStaleState } from "../src/stale.ts";
 import { renderReport } from "../src/report.ts";
 import { openIndexRO } from "../src/kwindex.ts";
+import { openFastRO, stats } from "../src/fastindex.ts";
 
 const WS_RE = /^[A-Za-z0-9_-]{1,512}$/;
 
@@ -162,6 +163,55 @@ async function main(): Promise<void> {
       };
     }
   }
+  // F3 item 3 (ADR-0031 d6): the fast-tier numbers for the daily report.
+  let fast: {
+    rows: number;
+    size_mb: number;
+    newest_age_s: number | null;
+    skips_24h: number;
+    writes_24h: number;
+    state: "ok" | "empty" | "PROBLEM";
+    unreadable: boolean;
+  } | undefined = undefined;
+  if (config.fastTier !== false) {
+    const fh = openFastRO(config.stateDir, config.workspace);
+    if (fh === null && existsSync(join(config.stateDir, config.workspace, "fast", "messages.db"))) {
+      // F3b N-R55b-6: the report says "unreadable" like status does
+      fast = {
+        rows: 0,
+        size_mb: 0,
+        newest_age_s: null,
+        skips_24h: 0,
+        writes_24h: 0,
+        state: "PROBLEM",
+        unreadable: true,
+      };
+    }
+    if (fh !== null) {
+      const st = stats(fh);
+      fast = {
+        rows: st.rows,
+        size_mb: Math.round((st.bytes / 1_048_576) * 100) / 100,
+        newest_age_s:
+          st.newest_at === "" ? null : Math.max(0, Math.round((Date.now() - Date.parse(st.newest_at)) / 1000)),
+        skips_24h: 0,
+        writes_24h: 0,
+        state: st.rows === 0 ? "empty" : "ok",
+        unreadable: false,
+      };
+      fh.close();
+    }
+    const cutoff = Date.now() - 86_400_000;
+    for (const line of logLines) {
+      const o = line as Record<string, unknown>;
+      const ts = typeof o.ts === "string" ? Date.parse(o.ts) : NaN;
+      if (!Number.isFinite(ts) || ts < cutoff) continue;
+      if (typeof o.fast_skip === "string" && fast !== undefined) fast.skips_24h += 1;
+      if (typeof o.fast_ok === "number" && fast !== undefined) fast.writes_24h += o.fast_ok;
+    }
+    if (fast !== undefined && !fast.unreadable)
+      fast.state = fast.skips_24h > fast.writes_24h ? "PROBLEM" : fast.rows === 0 ? "empty" : "ok";
+  }
   const html = renderReport({
     rig,
     workspace: config.workspace,
@@ -175,6 +225,7 @@ async function main(): Promise<void> {
     stored: { sessions: sessionsR.ok ? sessionsR.data.total : null, conclusions: conclR.ok ? conclR.data.total : null, byObserver },
     stale: st === null ? null : { pending: st.proposals.length, kept: st.kept?.length ?? 0 },
     keyword,
+    fast,
   });
   writeTextAtomic(out, html);
   process.stdout.write(

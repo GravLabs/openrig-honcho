@@ -45,6 +45,7 @@ import {
   type SeatState,
 } from "./missions.ts";
 import { redact } from "./redact.ts";
+import { addMessages, openFast } from "./fastindex.ts";
 import { applyQueueMissionHint, qitemIdFromNudge } from "./nudge.ts";
 import { chunk, clientId, isRoutine, reasoningFor } from "./shape.ts";
 import { updateStats } from "./stats.ts";
@@ -96,6 +97,11 @@ export type WriterOutcome =
       n_msgs: number;
       /** present on spooled: the O1 failure class (architect fix 19:50Z #2) */
       error_class?: string;
+      /** F1 (ADR-0031): fast-tier rows written, and the wall ms it took. */
+      fast_ok?: number;
+      fast_ms?: number;
+      /** F1: the skip class when the fast write failed or was skipped. */
+      fast_skip?: string;
       /** T21 (E5b): present-when-true: the routine rule suppressed the
        * deriver for this write; the hook bins fold it into the run's single
        * event as routine: 1. */
@@ -470,6 +476,48 @@ export async function recordBody(
     ...(reasoning ? {} : { configuration: { reasoning: { enabled: false } } }),
   }));
 
+  // F1 (ADR-0031 decision 2): the fast-tier write happens BEFORE send-or-
+  // spool, so it lands even when the server is down and the write spools.
+  // Best effort: any error or busy logs one fast_skip (class only, never
+  // content) and the hook carries on. Honcho stays the record.
+  let fastOk: number | undefined;
+  let fastMs: number | undefined;
+  let fastSkip: string | undefined;
+  if (config.fastTier === true) {
+    const t0 = Date.now();
+    const fh = openFast(stateDir, workspace);
+    if (fh === null) {
+      fastSkip = "open";
+    } else {
+      try {
+        const added = addMessages(
+          fh,
+          messages.map((m) => ({
+            client_id: String(m.metadata?.client_id ?? ""), 
+            seat: config.peer,
+            sender,
+            session,
+            mission: resolved.mission,
+            kind: opts.kindTag,
+            created_at: ts,
+            text: m.content,
+          })),
+        );
+        fastOk = added === null ? undefined : added;
+        if (added === null) fastSkip = "write";
+      } catch {
+        fastSkip = "write";
+      }
+      fh.close();
+    }
+    fastMs = Date.now() - t0;
+  }
+  const fastFields = {
+    ...(fastOk !== undefined ? { fast_ok: fastOk } : {}),
+    ...(fastMs !== undefined ? { fast_ms: fastMs } : {}),
+    ...(fastSkip !== undefined ? { fast_skip: fastSkip } : {}),
+  };
+
   // f. send, or spool the WHOLE write with its creation params
   if (ensureFailed) {
     await spoolAppend(paths, {
@@ -493,6 +541,7 @@ export async function recordBody(
       n_msgs: messages.length,
       error_class: errorClassFrom(ensureFailedKind ?? "unknown", ensureFailedStatus),
       ...(routineApplied ? { routine: true } : {}),
+      ...fastFields,
     };
   }
   const out = await sendOrSpool(paths, deps.client, session, messages, ensure);
@@ -520,6 +569,7 @@ export async function recordBody(
       ? { error_class: errorClassFrom(out.kind, out.status) }
       : {}),
     ...(routineApplied ? { routine: true } : {}),
+    ...fastFields,
   };
 }
 

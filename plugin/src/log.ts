@@ -115,6 +115,13 @@ export interface LogEvent {
    * and "arrived" from the same log. Counts only, never text.
    */
   noted?: number;
+  /** F1 (ADR-0031): fast-tier rows written by this run, wall ms it took,
+   * and the skip class when it failed. Absent when the switch is off. */
+  fast_ok?: number;
+  fast_ms?: number;
+  fast_skip?: string;
+  /** F3b (R55b): rows the detached runner's daily prune deleted. */
+  fast_pruned?: number;
   /**
    * v0.6.7 (owner GO 2026-12-23): log-only done-claim counter on the Stop
    * run's one line, present ONLY when the final message claims completion
@@ -329,6 +336,11 @@ export function logEvent(config: LogTarget, e: LogEvent): void {
     if (e.swap_from !== undefined) line.swap_from = e.swap_from;
     if (e.swap_to !== undefined) line.swap_to = e.swap_to;
     if (e.noted !== undefined) line.noted = e.noted;
+    // F3b (R55b): the fast-tier fields ride the line (the whitelist copy)
+    if (e.fast_ok !== undefined) line.fast_ok = e.fast_ok;
+    if (e.fast_ms !== undefined) line.fast_ms = e.fast_ms;
+    if (e.fast_skip !== undefined) line.fast_skip = e.fast_skip;
+    if (e.fast_pruned !== undefined) line.fast_pruned = e.fast_pruned;
     const doneClaim = e.done_claim ?? boundFields.done_claim;
     if (doneClaim !== undefined) line.done_claim = doneClaim;
     const turnCmds = e.turn_cmds ?? boundFields.turn_cmds;

@@ -123,6 +123,10 @@ async function main(): Promise<void> {
         ...(out.action === "spooled" && out.error_class !== undefined
           ? { error_class: out.error_class }
           : {}),
+        // F1 (ADR-0031): the fast-tier write rides the run's single line
+        ...(out.action !== "skipped" && out.fast_ok !== undefined ? { fast_ok: out.fast_ok } : {}),
+        ...(out.action !== "skipped" && out.fast_ms !== undefined ? { fast_ms: out.fast_ms } : {}),
+        ...(out.action !== "skipped" && out.fast_skip !== undefined ? { fast_skip: out.fast_skip } : {}),
       });
     }
   } catch {

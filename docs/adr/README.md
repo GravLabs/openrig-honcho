@@ -34,3 +34,4 @@ Each file records one design decision: the context, what was decided and why, an
 | [0028](0028-v068-local-keyword-index.md) | v0.6.8 - a local keyword index beside Honcho's semantic search (per-seat FTS5 cache, bounded sync at Stop, reciprocal-rank fusion in search) | accepted, 2026-12-24 |
 | [0029](0029-v069-grounded-ask.md) | v0.6.9 - `ask` becomes a grounded evidence brief (in force / ended / facts / messages, no server chat), trigger description, pointer offers ask, 2 s delivery-stamp skew | accepted, 2026-12-24 |
 | [0030](0030-v0610-fast-releases-and-no-restart-updates.md) | v0.6.10 - parallel gate, release accepts recorded scratch deletes, rig_memory behind a stdio proxy that swaps in new code without seat restarts | accepted, 2026-12-24 |
+| [0031](0031-v07-local-fast-tier.md) | v0.7 - a rig-wide local message index written by the hooks (fast tier for recent memory, works through outages); on by default for all pilots, 14-day window | accepted, 2026-12-25 |

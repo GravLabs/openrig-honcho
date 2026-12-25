@@ -39,6 +39,16 @@ export interface ReportInput {
     byObserver: Record<string, number | null>;
   } | null;
   stale: { pending: number; kept: number } | null;
+  /** F3 item 3 (ADR-0031 d6): the fast-tier section - counts and times. */
+  fast?: {
+    rows: number;
+    size_mb: number;
+    newest_age_s: number | null;
+    skips_24h: number;
+    writes_24h: number;
+    state: "ok" | "empty" | "PROBLEM";
+    unreadable: boolean;
+  };
   /** K6 (ADR-0028 amendment 1 C): the local keyword index section - counts
    * only, never memory text. null when the seat has no index file. */
   keyword?: {
@@ -715,6 +725,17 @@ export function renderReport(input: ReportInput): string {
         tile(fmtNum(k.rebuilds), "index rebuilds"),
         tile(fmtNum(k.kw_hits.search + k.kw_hits.pointer + k.kw_hits.recall), "keyword hits in results"),
       ].join("")}</div><p class="muted">kw_hits by surface: search ${k.kw_hits.search}, pointer ${k.kw_hits.pointer}, recall ${k.kw_hits.recall}. Counts only, no memory text.</p>`,
+    );
+  }
+  if (input.fast !== undefined && input.fast !== null) {
+    const f = input.fast;
+    parts.push(
+      `<h2>Fast tier (local, recent messages)</h2><div class="tiles">${[
+        tile(fmtNum(f.rows), "rows in the last 14 days"),
+        tile(`${f.size_mb} MB`, "file size"),
+        tile(f.newest_age_s === null ? "never" : `${f.newest_age_s} s`, "newest row age"),
+        tile(fmtNum(f.skips_24h), "skips in 24 h"),
+      ].join("")}</div><p class="muted">state ${f.state}${f.unreadable ? " (file unreadable)" : ""}; writes ${f.writes_24h} in 24 h. Counts only, no memory text.</p>`,
     );
   }
   if (nodes !== null) {

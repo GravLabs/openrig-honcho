@@ -68,6 +68,7 @@ export function autoMemoryState(cwd: string, home: string): AutoMemoryState {
 }
 import { join } from "node:path";
 import { openIndexRO, cursorFor, getMeta } from "./kwindex.ts";
+import { fastROState, stats } from "./fastindex.ts";
 import { streamsFor } from "./kwsync.ts";
 import type { Config } from "./env.ts";
 import type { HonchoClient } from "./honcho.ts";
@@ -149,6 +150,21 @@ export interface StatusReport {
     cursor_moved: Record<string, string | null>;
     rebuilt_at: string | null;
     problem: string | null;
+  };
+  /** F3 item 3 (ADR-0031 d6): the fast-tier health line. Counts and times
+   * only; PROBLEM only when skips exceed writes in 24 h or unreadable. */
+  fast: {
+    on: boolean;
+    path: string;
+    exists: boolean;
+    readable: boolean;
+    rows: number;
+    size_mb: number;
+    newest_age_s: number | null;
+    skips_24h: number;
+    writes_24h: number;
+    busy: boolean;
+    state: "ok" | "empty" | "PROBLEM";
   };
   log_tail: { ts: string; hook: string; event: string; ok: boolean; error_class?: string }[];
   problems: string[];
@@ -246,6 +262,19 @@ export async function collectStatus(config: Config, client: HonchoClient): Promi
       rebuilt_at: null,
       problem: null,
     },
+    fast: {
+      on: config.fastTier !== false,
+      path: join(config.stateDir, config.workspace, "fast", "messages.db"),
+      exists: false,
+      readable: false,
+      rows: 0,
+      size_mb: 0,
+      newest_age_s: null,
+      skips_24h: 0,
+      writes_24h: 0,
+      busy: false,
+      state: "empty",
+    },
     log_tail: [],
     problems,
     healthy: true,
@@ -307,6 +336,49 @@ export async function collectStatus(config: Config, client: HonchoClient): Promi
 
   // K6: the keyword index health. Read-only open; never creates anything.
   {
+    // F3 item 3 (ADR-0031 d6): the fast-tier line. Read-only; PROBLEM only
+    // when skips exceed writes in 24 h, or the file is unreadable.
+    {
+      const f = report.fast;
+      const ro = fastROState(config.stateDir, config.workspace);
+      const h = ro.handle;
+      f.busy = ro.why === "busy";
+      if (h !== null) {
+        f.readable = true;
+        f.exists = true;
+        const st = stats(h);
+        f.rows = st.rows;
+        f.size_mb = Math.round((st.bytes / 1_048_576) * 100) / 100;
+        f.newest_age_s =
+          st.newest_at === "" ? null : Math.max(0, Math.round((Date.now() - Date.parse(st.newest_at)) / 1000));
+        h.close();
+      } else if (ro.why === "missing") {
+        f.exists = false;
+      } else {
+        f.exists = true;
+      }
+      const cutoff = Date.now() - 86_400_000;
+      try {
+        for (const line of readFileSync(join(config.stateDir, "log", `${config.workspace}.log`), "utf8").split("\n")) {
+          if (line.trim() === "") continue;
+          let o: Record<string, unknown>;
+          try {
+            o = JSON.parse(line) as Record<string, unknown>;
+          } catch {
+            continue;
+          }
+          const ts = typeof o.ts === "string" ? Date.parse(o.ts) : NaN;
+          if (!Number.isFinite(ts) || ts < cutoff) continue;
+          if (typeof o.fast_skip === "string") f.skips_24h += 1;
+          if (typeof o.fast_ok === "number") f.writes_24h += o.fast_ok;
+        }
+      } catch {
+        // no log yet: zero counts
+      }
+      // F3b N-R55b-5: a busy read is not unreadable - no PROBLEM for it
+      f.state =
+        !f.readable && f.exists && !f.busy ? "PROBLEM" : f.skips_24h > f.writes_24h ? "PROBLEM" : f.rows === 0 ? "empty" : "ok";
+    }
     const kw = report.keyword;
     kw.exists = existsSync(kw.path);
     if (kw.exists) {

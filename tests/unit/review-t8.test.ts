@@ -599,7 +599,7 @@ describe("T8 review: status", () => {
       // ADR-0021 d6: grew `auto_memory` (status line; never a health signal).
       expect(Object.keys(out)).toEqual([
         "config", "server", "session", "counters", "spool",
-        "last_error_at", "last_error_class", "queue", "outcomes", "keyword", "log_tail", "problems", "healthy",
+        "last_error_at", "last_error_class", "queue", "outcomes", "keyword", "fast", "log_tail", "problems", "healthy",
         "auto_memory", "rig_memory",
       ]);
       expect(out.config).toEqual({
