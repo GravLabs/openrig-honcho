@@ -12,7 +12,8 @@
 // taken at exactly that time (so a created_at.gte resync can skip them).
 
 import { Database } from "bun:sqlite";
-import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, unlinkSync } from "node:fs";
+import { openDbWithRetry } from "./sqliteopen.ts";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 
 /** One indexed conclusion: Honcho's id, its created_at and its content. */
@@ -46,6 +47,26 @@ export interface KwHit {
   created_at: string;
 }
 
+/** S1 F-SEC1-2: true when the path is a symlink. */
+function isSymlinked(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** S1 F-SEC1-1: the WAL and -shm siblings of a db are 0600 like the db. */
+function chmodSidecars(path: string): void {
+  for (const suf of ["-wal", "-shm"]) {
+    try {
+      if (existsSync(path + suf)) chmodSync(path + suf, 0o600);
+    } catch {
+      // never throws
+    }
+  }
+}
+
 /** A small stopword list: question words that carry no keyword signal. */
 const STOPWORDS = new Set([
   "the", "and", "for", "are", "was", "were", "has", "have", "had", "its",
@@ -73,9 +94,12 @@ export function openIndex(stateDir: string, workspace: string, peer: string): Kw
     mkdirSync(dir, { recursive: true });
     chmodSync(dir, 0o700); // fix even if it exists with wider modes
     const path = join(dir, `${peer}.db`);
-    let db: Database | null = null; // null until the open succeeds: the catch closes nothing
-    let rebuilt = false;
+    // S1 F-SEC1-2: refuse a symlink at the db or at its directory
+    if (isSymlinked(dir) || isSymlinked(path)) return null;
     const create = (d: Database): void => {
+      // S1 F-SEC1-1: WAL like the fast tier, so the sidecars exist and are
+      // chmodded to 0600 with the db
+      d.exec("PRAGMA journal_mode = WAL;");
       d.exec(
         "CREATE VIRTUAL TABLE IF NOT EXISTS c USING fts5(" +
           "id UNINDEXED, pair UNINDEXED, created_at UNINDEXED, content, " +
@@ -86,61 +110,26 @@ export function openIndex(stateDir: string, workspace: string, peer: string): Kw
       d.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);");
       d.exec("CREATE TABLE IF NOT EXISTS reconcile_seen (stream TEXT, id TEXT, at TEXT, PRIMARY KEY (stream, id));");
     };
-    try {
-      db = new Database(path);
-      create(db);
+    const init = (d: Database): void => {
+      create(d);
       // the schema check: a file SQLite opens but whose tables are gone is
       // corrupt too (K5)
-      db.query("SELECT count(*) AS n FROM c").get();
+      d.query("SELECT count(*) AS n FROM c").get();
       chmodSync(path, 0o600);
-    } catch {
-      try {
-        db?.close();
-      } catch {
-        // never throws
-      }
-      db = null;
-      // K5 (ADR-0028 amendment 1 C): rename the unreadable file aside (the
-      // NEWEST corrupt copy only), then build a fresh index.
-      if (existsSync(path)) {
-        const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("\..*", "");
-        try {
-          renameSync(path, `${path}.corrupt-${stamp}`);
-        } catch {
-          // a failed rename leaves the file: the next open tries again
-        }
-        for (const f of readdirSync(dir)) {
-          if (f.startsWith(`${peer}.db.corrupt-`) && f !== `${peer}.db.corrupt-${stamp}`) {
-            try {
-              unlinkSync(join(dir, f));
-            } catch {
-              // never throws
-            }
-          }
-        }
-      }
-      try {
-        db = new Database(path);
-        create(db);
-        chmodSync(path, 0o600);
-        rebuilt = true;
-      } catch {
-        try {
-          db?.close();
-        } catch {
-          // never throws
-        }
-        return null;
-      }
-    }
+    };
+    // S1b (R57): the shared open rule - retry locked/busy, rename only on
+    // real corruption, null otherwise; the file is never renamed on busy
+    const opened = openDbWithRetry(path, false, init);
+    if (opened === null) return null;
+    chmodSidecars(path);
     return {
-      db,
+      db: opened.db,
       dir,
       path,
-      rebuilt,
+      rebuilt: opened.rebuilt,
       close: () => {
         try {
-          db.close();
+          opened.db.close();
         } catch {
           // already closed or never opened: never throws
         }
@@ -243,6 +232,7 @@ export function addRows(h: KwHandle, pair: string, rows: KwRow[]): number {
         .run(pair, at, JSON.stringify(rows.map((x) => x.id)));
     }
     h.db.exec("COMMIT");
+    chmodSidecars(h.path);
   } catch {
     try {
       h.db.exec("ROLLBACK");
@@ -292,7 +282,8 @@ export function hasRows(h: KwHandle, pair: string): boolean {
 export function query(h: KwHandle, pair: string, text: string, limit = 20): KwHit[] {
   try {
     const words = String(text ?? "").toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? [];
-    const terms = [...new Set(words.filter((w) => !STOPWORDS.has(w)))];
+    // S1 F-SEC1-3: cap the query at 32 tokens, each at 64 chars
+    const terms = [...new Set(words.filter((w) => !STOPWORDS.has(w)))].slice(0, 32).map((w) => w.slice(0, 64));
     if (terms.length === 0) return [];
     const match = terms.map((w) => `"${w}"`).join(" OR ");
     // R41 obs 6 (K2 item 3): the limit is clamped to 1..50 - SQLite treats

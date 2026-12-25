@@ -16,7 +16,8 @@
 // INSERT OR IGNORE, one transaction.
 
 import { Database } from "bun:sqlite";
-import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { openDbWithRetry } from "./sqliteopen.ts";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 
 /** One fast-tier row, as the hooks write it. */
@@ -53,6 +54,26 @@ export interface FastHandle {
    * created a fresh index. */
   rebuilt: boolean;
   close(): void;
+}
+
+/** S1 F-SEC1-2: true when the path is a symlink. */
+function isSymlinked(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** S1 F-SEC1-1: the WAL and -shm siblings of a db are 0600 like the db. */
+function chmodSidecars(path: string): void {
+  for (const suf of ["-wal", "-shm"]) {
+    try {
+      if (existsSync(path + suf)) chmodSync(path + suf, 0o600);
+    } catch {
+      // never throws
+    }
+  }
 }
 
 /**
@@ -109,9 +130,8 @@ function open(stateDir: string, workspace: string, ro: boolean): FastHandle | nu
       return null;
     }
     const path = join(dir, "messages.db");
-    let db: Database | null = null;
-    let rebuilt = false;
-    let corrupt = false;
+    // S1 F-SEC1-2: refuse a symlink at the db or at its directory
+    if (isSymlinked(dir) || isSymlinked(path)) return null;
     const create = (d: Database): void => {
       d.exec("PRAGMA journal_mode = WAL;");
       d.exec("PRAGMA synchronous = NORMAL;");
@@ -132,70 +152,25 @@ function open(stateDir: string, workspace: string, ro: boolean): FastHandle | nu
       );
       d.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);");
     };
-    // concurrent opens (the 6-writer case) can hit the schema creation of
-    // another process: a locked open is retried, never called corrupt
-    for (let attempt = 0; ; attempt++) {
-      try {
-        db = new Database(path, { readonly: ro });
-        if (!ro) create(db);
+    const init = (d: Database): void => {
+      create(d);
+      if (!ro) {
         // the schema check: a file SQLite opens but whose tables are gone is
         // corrupt too
-        db.query("SELECT count(*) AS n FROM messages").get();
-        if (!ro) chmodSync(path, 0o600);
-        break;
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        if (/locked|busy/i.test(msg) && attempt < 10) {
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
-          continue;
-        }
-        // F2 item 5: rename aside ONLY on real corruption; any other error
-        // (EACCES, I/O) leaves the shared file alone and returns null.
-        corrupt = /not a database|malformed|corrupt/i.test(msg);
-        try {
-          db?.close();
-        } catch {
-          // never throws
-        }
-        db = null;
-        break;
-      }
-    }
-    if (db === null) {
-      if (ro || !corrupt) return null;
-      // rename the unreadable file aside (the NEWEST corrupt copy only),
-      // then build a fresh index - the kwindex K5 pattern
-      if (existsSync(path)) {
-        const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("\..*", "");
-        try {
-          renameSync(path, `${path}.corrupt-${stamp}`);
-        } catch {
-          // a failed rename leaves the file: the next open tries again
-        }
-        for (const f of readdirSync(dir)) {
-          if (f.startsWith("messages.db.corrupt-") && f !== `messages.db.corrupt-${stamp}`) {
-            try {
-              unlinkSync(join(dir, f));
-            } catch {
-              // never throws
-            }
-          }
-        }
-      }
-      try {
-        db = new Database(path);
-        create(db);
+        d.query("SELECT count(*) AS n FROM messages").get();
         chmodSync(path, 0o600);
-        rebuilt = true;
-      } catch {
-        return null;
       }
-    }
+    };
+    // S1b (R57): the shared open rule - retry locked/busy, rename only on
+    // real corruption, null otherwise
+    const opened = openDbWithRetry(path, ro, init);
+    if (opened === null) return null;
+    chmodSidecars(path);
     const h: FastHandle = {
-      db: db as Database,
+      db: opened.db,
       dir,
       path,
-      rebuilt,
+      rebuilt: opened.rebuilt,
       close(): void {
         try {
           h.db.close();
@@ -238,6 +213,7 @@ export function addMessages(h: FastHandle, rows: FastRow[]): number | null {
         n += (res.changes ?? 0) as number;
       }
       h.db.exec("COMMIT");
+      chmodSidecars(h.path);
     } catch {
       try {
         h.db.exec("ROLLBACK");
@@ -338,10 +314,13 @@ export function stats(h: FastHandle): { rows: number; bytes: number; newest_at: 
 
 /** FTS5-safe match expression: quoted OR-joined tokens, 3+ chars. */
 export function ftsMatch(text: string): string {
+  // S1 F-SEC1-3: cap the query at 32 tokens, each at 64 chars
   const tokens = text
     .toLowerCase()
     .split(/[^a-z0-9]+/)
-    .filter((t) => t.length > 2);
+    .filter((t) => t.length > 2)
+    .slice(0, 32)
+    .map((t) => t.slice(0, 64));
   return tokens.map((t) => `"${t}"`).join(" OR ");
 }
 /** F2: the recall hook's fast list - other seats' hits only; a fast hit

@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 // The old free-text log() was removed with architect fix 19:50Z #1: every
@@ -468,7 +468,9 @@ export function logConfigProblem(
     if (base === "") return;
 
     const dir = join(base, "log");
-    mkdirSync(dir, { recursive: true });
+    // S1 F-SEC1-5: the dir 0700 and the file 0600, on create AND on reuse
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700);
     const file = join(dir, "_config.log");
 
     if (lastLineHasSameRecentReason(file, reason)) return;
@@ -477,6 +479,7 @@ export function logConfigProblem(
       `${JSON.stringify({ ts: new Date().toISOString(), hook, reason })}\n`,
       "utf8",
     );
+    chmodSync(file, 0o600);
   } catch {
     // config logging must never fail a hook or print anything
   }

@@ -4,7 +4,7 @@
 // fake server, no network.
 import { describe, expect, test } from "bun:test";
 import { makeTempDir } from "../support/tempdir.ts";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Config } from "../../plugin/src/env.ts";
 import { createClient } from "../../plugin/src/honcho.ts";
@@ -168,8 +168,11 @@ describe("K5 index lifecycle", () => {
       expect(existsSync(dbPath)).toBe(true);
       const copies1 = readdirSync(join(t.dir, WS, "kwindex")).filter((f: string) => f.includes(".corrupt-"));
       expect(copies1.length).toBe(1);
-      // a second corruption replaces the copy, keeping only the newest
+      // a second corruption replaces the copy, keeping only the newest;
+      // the WAL sidecars are part of the db, so corrupt the whole trio
       writeFileSync(dbPath, "also not a database");
+      rmSync(dbPath + "-wal", { force: true });
+      rmSync(dbPath + "-shm", { force: true });
       const h2 = openIndex(t.dir, WS, SELF);
       expect(h2).not.toBeNull();
       expect(h2!.rebuilt).toBe(true);

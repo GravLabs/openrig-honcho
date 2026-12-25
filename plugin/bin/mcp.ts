@@ -227,7 +227,20 @@ export function createProxy(opts: ProxyOpts = {}): ProxyHandles {
       child = nc;
       replay(nc);
     });
-    void readLines(c.proc.stdout, (line) => handleChildLine(c, line));
+    void readLines(
+      c.proc.stdout,
+      (line) => handleChildLine(c, line),
+      () => {
+        // S1 F-SEC1-7: class only, never content
+        if (logTarget !== null) {
+          try {
+            logEvent(logTarget, { hook: "mcp", event: "line_dropped", ok: false, ms: 0, error_class: "too_long" });
+          } catch {
+            // logging never fails the proxy
+          }
+        }
+      },
+    );
     return c;
   };
 
@@ -420,6 +433,13 @@ export function createProxy(opts: ProxyOpts = {}): ProxyHandles {
       const dec = new TextDecoder();
       for await (const chunk of process.stdin) {
         buf += dec.decode(chunk, { stream: true });
+        // S1 F-SEC1-7: a host line over the cap is answered with an error and
+        // dropped; the buffer never grows past it
+        if (buf.length > MAX_LINE) {
+          buf = "";
+          out(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "line too long" } }));
+          continue;
+        }
         let i: number;
         while ((i = buf.indexOf("\n")) >= 0) {
           const line = buf.slice(0, i);
@@ -439,12 +459,25 @@ export function createProxy(opts: ProxyOpts = {}): ProxyHandles {
   };
 }
 
-function readLines(stream: ReadableStream<Uint8Array>, onLine: (line: string) => void): Promise<void> {
+// S1 F-SEC1-7: neither direction of the proxy buffers a line past this
+const MAX_LINE = 16 * 1024 * 1024;
+
+function readLines(
+  stream: ReadableStream<Uint8Array>,
+  onLine: (line: string) => void,
+  onTooLong: () => void,
+): Promise<void> {
   const dec = new TextDecoder();
   let buf = "";
   return (async () => {
     for await (const chunk of stream) {
       buf += dec.decode(chunk, { stream: true });
+      // an over-long child line is dropped and logged as class only
+      if (buf.length > MAX_LINE) {
+        buf = "";
+        onTooLong();
+        continue;
+      }
       let i: number;
       while ((i = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, i);

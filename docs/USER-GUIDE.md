@@ -44,7 +44,7 @@ reuses what was copied then. So:
 Either way, start by copying the plugin from a release tag:
 
 ```bash
-git clone --depth 1 --branch v0.7.1 https://github.com/GravLabs/openrig-honcho
+git clone --depth 1 --branch v0.7.2 https://github.com/GravLabs/openrig-honcho
 cp -r openrig-honcho/plugin <your-rig>/plugins/openrig-honcho
 ```
 

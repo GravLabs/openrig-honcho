@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.7.2 (2026-12-25)
+
+Security hardening from an independent security review of v0.6.8 to v0.7.1 (no critical, high or medium findings;
+five low ones, all fixed here).
+
+- **Index files are owner-only throughout.** The keyword index and the fast tier keep their database and its
+  SQLite side files (`-wal`, `-shm`) at 0600; the keyword index now runs in WAL mode like the fast tier.
+- **No symlink tricks.** Opening an index refuses a symlink at the database path or its folder, and never touches
+  the target.
+- **Bounded queries.** Full-text queries are capped at 32 terms of 64 characters.
+- **The config-error log is owner-only** (folder 0700, file 0600), on create and on reuse.
+- **Bounded messages in the `rig_memory` proxy.** A line over 16 MB is refused in either direction. This part
+  lives in the proxy itself, so it takes effect when a seat next restarts; everything else applies at the next
+  call, with no restart.
+- **A busy index is never wiped.** Both indexes share one open rule: retry while busy, and set a file aside only
+  when SQLite reports it corrupt.
+
 ## v0.7.1 (2026-12-25)
 
 - **Swaps can be attributed per seat.** The `rig_memory` server writes one `start` line each time it starts, with

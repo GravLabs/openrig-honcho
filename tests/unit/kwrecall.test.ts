@@ -4,7 +4,7 @@
 // against a local fake; offline only, temp state dirs.
 import { describe, expect, test } from "bun:test";
 import { makeTempDir } from "../support/tempdir.ts";
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { addRows, openIndex } from "../../plugin/src/kwindex.ts";
 
@@ -208,7 +208,13 @@ describe("K4 recall fusion", () => {
         if (shape !== "missing") {
           seed(dir, "build>dev-x", [{ id: "kw-1", content: "the deploy landed on the bridge" }]);
         }
-        if (shape === "corrupt") writeFileSync(join(dir, "ws", "kwindex", "build.db"), "not a database");
+        if (shape === "corrupt") {
+          // WAL sidecars are part of the db: a corrupt main file with a live
+          // -wal still reads back, so corrupt the whole trio
+          writeFileSync(join(dir, "ws", "kwindex", "build.db"), "not a database");
+          rmSync(join(dir, "ws", "kwindex", "build.db-wal"), { force: true });
+          rmSync(join(dir, "ws", "kwindex", "build.db-shm"), { force: true });
+        }
         if (shape === "locked") {
           mkdirSync(join(dir, "ws", "kwindex"), { recursive: true });
           writeFileSync(join(dir, "ws", "kwindex", "lock"), "999999 2026-12-24T00:00:00.000Z\n");
