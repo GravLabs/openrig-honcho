@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.7.1 (2026-12-25)
+
+- **Swaps can be attributed per seat.** The `rig_memory` server writes one `start` line each time it starts, with
+  the seat and its version, so the log shows which seat runs which version. This works at each seat's next call
+  after the install, with no restart. The proxy's own swap line also names the seat from the next natural restart
+  on.
+
 ## v0.7.0 (2026-12-25)
 
 A local fast tier for recent memory (ADR-0031).

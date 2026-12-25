@@ -604,7 +604,8 @@ expect(textOf(r)).toBe("not in memory\n[derived]");
       // still ONE line per run (O1): the second call appends one line, not two
       await h.rpc(3, "tools/call", { name: "mission", arguments: { id: "outcome-6b" } });
       const lines = readFileSync(join(dir, "log", `${WS}.log`), "utf8").trim().split("\n");
-      expect(lines.filter((l) => (JSON.parse(l) as Frame).hook === "mcp")).toHaveLength(2);
+      // T4: the core's start line rides the same log; the pin counts tool lines
+      expect(lines.filter((l) => (JSON.parse(l) as Frame).hook === "mcp" && (JSON.parse(l) as Frame).event !== "start")).toHaveLength(2);
       expect(JSON.parse(lines[1] as string)).toMatchObject({ session: "build@ws", qitem: ITEM });
     } finally {
       const c = await h.close();
@@ -767,7 +768,9 @@ expect(ms).toBeLessThan(9_000); // the 6 s wall plus margin
       expect(st.last_error_class).toBeNull();
       expect(st.last_error_at).toBeNull();
       expect(st.counters.written).toBe(0);
-      expect(st.log_tail).toEqual([]);
+      // T4: the core's start line is legitimate log content; the pin counts
+      // everything else as empty
+      expect(st.log_tail.filter((l) => l.event !== "start")).toEqual([]);
       expect(st.healthy).toBe(true);
       expect(st.problems).toEqual([]);
       expect(text).not.toContain("FAKEDONOTLEAK");

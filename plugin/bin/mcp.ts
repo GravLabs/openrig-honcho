@@ -15,6 +15,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { logEvent, type LogTarget } from "../src/log.ts";
+import { loadConfig } from "../src/env.ts";
 
 const PLUGIN_DIR = join(import.meta.dir, "..");
 const DEFAULT_VERSION_FILE = join(PLUGIN_DIR, ".claude-plugin", "plugin.json");
@@ -60,6 +61,13 @@ export interface ProxyHandles {
 }
 
 function defaultLogTarget(): LogTarget | null {
+  // T4 (v0.7.1): the seat comes from OPENRIG_SESSION_NAME through loadConfig,
+  // not from HONCHO_PEER alone - pilots leave the latter unset, so the swap
+  // line carried an empty peer. loadConfig is side-effect free here.
+  const lc = loadConfig(process.env);
+  if (lc.enabled) {
+    return { stateDir: lc.stateDir, workspace: lc.workspace, peer: lc.peer };
+  }
   const stateDirRaw = (process.env.HONCHO_STATE_DIR ?? "").trim();
   const home = (process.env.HOME ?? "").trim();
   let stateDir = "";

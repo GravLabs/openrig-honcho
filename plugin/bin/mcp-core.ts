@@ -12,6 +12,8 @@
 // measures 27-50 s on the model server; the old 60 s ceiling truncated real answers).
 // The env var exists so tests can exercise the slow-chat path quickly.
 import { isKillSwitch, loadConfig } from "../src/env.ts";
+import { logEvent } from "../src/log.ts";
+import { LOADED_VERSION } from "../src/mcp.ts";
 import { createClient } from "../src/honcho.ts";
 import { logConfigProblem } from "../src/log.ts";
 import { runStdio, type McpDeps } from "../src/mcp.ts";
@@ -51,6 +53,15 @@ async function main(): Promise<void> {
     }
     deps = { config: null, client: null };
   } else {
+    // T4 (v0.7.1): one start line per server start, so the two-week check can
+    // attribute swaps per seat without a restart. Never content.
+    logEvent(cfg, {
+      hook: "mcp",
+      event: "start",
+      ok: true,
+      ms: 0,
+      server_version: (env.HONCHO_MCP_SERVER_VERSION ?? "").trim() || LOADED_VERSION || "",
+    });
     deps = {
       config: cfg,
       client: createClient({

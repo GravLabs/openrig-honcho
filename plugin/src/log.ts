@@ -122,6 +122,9 @@ export interface LogEvent {
   fast_skip?: string;
   /** F3b (R55b): rows the detached runner's daily prune deleted. */
   fast_pruned?: number;
+  /** T4 (v0.7.1): the server version this line's process runs - the proxy
+   * swap line and the core server's start line carry it. */
+  server_version?: string;
   /**
    * v0.6.7 (owner GO 2026-12-23): log-only done-claim counter on the Stop
    * run's one line, present ONLY when the final message claims completion
@@ -341,6 +344,7 @@ export function logEvent(config: LogTarget, e: LogEvent): void {
     if (e.fast_ms !== undefined) line.fast_ms = e.fast_ms;
     if (e.fast_skip !== undefined) line.fast_skip = e.fast_skip;
     if (e.fast_pruned !== undefined) line.fast_pruned = e.fast_pruned;
+    if (e.server_version !== undefined) line.server_version = e.server_version;
     const doneClaim = e.done_claim ?? boundFields.done_claim;
     if (doneClaim !== undefined) line.done_claim = doneClaim;
     const turnCmds = e.turn_cmds ?? boundFields.turn_cmds;

@@ -1467,7 +1467,7 @@ export function installedVersion(pluginDir: string): string | null {
 }
 const PLUGIN_DIR = join(import.meta.dir, "..");
 /** The version this server process loaded at start. */
-const LOADED_VERSION = installedVersion(PLUGIN_DIR);
+export const LOADED_VERSION = installedVersion(PLUGIN_DIR);
 
 /** v0.5.5: the status problem when this server runs older code than the
  * installed plugin; null when they match or either side is unknown. */
